@@ -2,12 +2,13 @@
   "generated": "2026-11-22",
   "rackcraft": {
     "repo": "emilio-n8n/rackcraft",
-    "commit": "2618273",
+    "commit": "263831e",
     "status": "outside ArtCraft portfolio",
     "note": "Projet d'un ami, ne pas publier dans ArtCraft; correctifs ciblés uniquement à la demande du propriétaire. Dernier: canevas auto-extensible pour stencils 42U (24/11/2026).",
-    "tag": "v0.2.2",
-    "release": "published",
-    "appimage": "rackcraft-x86_64.AppImage"
+    "tag": "v0.2.3",
+    "release": "in progress",
+    "appimage": "rackcraft-x86_64.AppImage",
+    "workspace": "infinite grid; no page bounds; fit to content"
   },
   "craftkit": {
     "repo": "emilio-n8n/craftkit",
