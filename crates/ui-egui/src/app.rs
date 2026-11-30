@@ -8,8 +8,8 @@ use eframe::egui::{
     Sense, Stroke, pos2, vec2,
 };
 use rackcraft_engine::{
-    CANVAS_GROW_MARGIN_MM, Canvas, Connector, ConnectorEnd, ConnectorId, Document, DrawPath,
-    History, ItemId, Point, ProjectFields, Routing, SnapKind, SnapResult, SnapSettings, snap_item,
+    CANVAS_GROW_MARGIN_MM, Connector, ConnectorEnd, ConnectorId, Document, DrawPath, History,
+    ItemId, Point, ProjectFields, Routing, SnapKind, SnapResult, SnapSettings, snap_item,
 };
 use rackcraft_io::StencilLibrary;
 
@@ -705,23 +705,23 @@ impl RackCraftApp {
         let cursor = self.view.screen_to_doc(rect.min, screen);
         let mut item = master.to_item(&library_name, Point::default());
         self.append_materialized(key, &mut item);
-        let canvas = self.history.document().canvas.clone();
         let desired = Point::new(
-            (cursor.x - item.size.width * 0.5).max(0.0),
-            (cursor.y - item.size.height * 0.5).max(0.0),
+            cursor.x - item.size.width * 0.5,
+            cursor.y - item.size.height * 0.5,
         );
         let settings = self.snap_settings();
         let snap = snap_item(self.history.document(), &item, desired, &settings);
         item.position = snap.position;
-        let grows_canvas =
-            item.bounds().right() > canvas.width_mm || item.bounds().bottom() > canvas.height_mm;
+        let grows_canvas = item.bounds().right() > self.history.document().canvas.width_mm
+            || item.bounds().bottom() > self.history.document().canvas.height_mm;
         let item_name = item.name.clone();
+        let was_empty = self.history.document().items.is_empty();
         let mut new_id = None;
         self.history.apply(|doc| {
             new_id = Some(doc.add_item(item));
         });
         if let Some(id) = new_id {
-            if grows_canvas {
+            if grows_canvas || was_empty {
                 self.view.initialized = false;
             }
             self.select(Some(id));
@@ -882,7 +882,7 @@ impl RackCraftApp {
                                     .fill(theme::PANEL)
                                     .corner_radius(CornerRadius::same(5)),
                             )
-                            .on_hover_text("Fit the document canvas in the window")
+                            .on_hover_text("Fit all content in the window")
                             .clicked()
                         {
                             action = Some(UiAction::Fit);
@@ -959,7 +959,7 @@ impl RackCraftApp {
                     ui.add_space(4.0);
                     ui.separator();
                     ui.add_space(4.0);
-                    if toolbar_button(ui, "Fit", "Fit canvas").clicked() {
+                    if toolbar_button(ui, "Fit", "Fit all content").clicked() {
                         action = Some(UiAction::Fit);
                     }
                     let inventory_label = format!("Inventory  {item_count}");
@@ -1133,9 +1133,12 @@ impl RackCraftApp {
                     ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
                 self.canvas_rect = Some(rect);
                 {
-                    let document = self.history.document();
-                    let fit_canvas = fitting_canvas(document);
-                    self.view.ensure_fit(rect, &fit_canvas);
+                    let bounds = self.history.document().content_bounds();
+                    if let Some(bounds) = bounds {
+                        self.view.ensure_fit_bounds(rect, bounds, 48.0);
+                    } else if !self.view.initialized {
+                        self.view.reset_default();
+                    }
                 }
 
                 let space_down = !ui.ctx().egui_wants_keyboard_input()
@@ -1229,10 +1232,8 @@ impl RackCraftApp {
                         document.item(id).map(|item| {
                             let delta_x = f64::from((pointer.x - start_pointer.x) / self.view.zoom);
                             let delta_y = f64::from((pointer.y - start_pointer.y) / self.view.zoom);
-                            let desired = Point::new(
-                                (start_position.x + delta_x).max(0.0),
-                                (start_position.y + delta_y).max(0.0),
-                            );
+                            let desired =
+                                Point::new(start_position.x + delta_x, start_position.y + delta_y);
                             let snap = snap_item(document, item, desired, &self.snap_settings());
                             (snap, (pointer - start_pointer).length() > 3.0)
                         })
@@ -1307,9 +1308,7 @@ impl RackCraftApp {
                     && let Some(point) = pointer_doc
                 {
                     let endpoint = hovered_connection.map_or_else(
-                        || ConnectorEnd::Free {
-                            point: clamp_canvas_point(self.history.document(), point),
-                        },
+                        || ConnectorEnd::Free { point },
                         |(item_id, connection_point, _)| ConnectorEnd::ConnectionPoint {
                             item_id,
                             connection_point,
@@ -1360,8 +1359,8 @@ impl RackCraftApp {
                     }
                     let cursor = self.view.screen_to_doc(rect.min, pointer);
                     let desired = Point::new(
-                        (cursor.x - item.size.width * 0.5).max(0.0),
-                        (cursor.y - item.size.height * 0.5).max(0.0),
+                        cursor.x - item.size.width * 0.5,
+                        cursor.y - item.size.height * 0.5,
                     );
                     let snap = snap_item(document, &item, desired, &self.snap_settings());
                     item.position = snap.position;
@@ -1404,7 +1403,7 @@ impl RackCraftApp {
                             document.resolve_connector_end(start),
                             pointer_doc.map(|point| {
                                 hovered_connection.map_or_else(
-                                    || clamp_canvas_point(document, point),
+                                    || point,
                                     |(_, _, connection_point)| connection_point,
                                 )
                             }),
@@ -1783,21 +1782,6 @@ fn truncate(text: &str, max: usize) -> String {
     }
 }
 
-fn fitting_canvas(document: &Document) -> Canvas {
-    let mut canvas = document.canvas.clone();
-    if let Some(bounds) = document.content_bounds() {
-        canvas.grow_to_include(bounds, CANVAS_GROW_MARGIN_MM);
-    }
-    canvas
-}
-
-fn clamp_canvas_point(document: &Document, point: Point) -> Point {
-    Point::new(
-        point.x.clamp(0.0, document.canvas.width_mm.max(0.0)),
-        point.y.clamp(0.0, document.canvas.height_mm.max(0.0)),
-    )
-}
-
 fn display_path(path: &Path) -> String {
     path.file_name()
         .and_then(std::ffi::OsStr::to_str)
@@ -1864,26 +1848,5 @@ mod tests {
             with_extension(PathBuf::from("inventory"), "xlsx"),
             PathBuf::from("inventory.xlsx")
         );
-    }
-
-    #[test]
-    fn fitting_canvas_includes_a_42u_rack() {
-        use rackcraft_engine::{Item, Size, StencilRef};
-
-        let mut document = Document::new("Test");
-        let before = document.canvas.height_mm;
-        document.add_item(Item::new(
-            StencilRef {
-                library: "Test".into(),
-                master_id: "rack".into(),
-                name: "42U rack".into(),
-            },
-            "42U rack",
-            Point::new(0.0, 0.0),
-            Size::new(600.0, 42.0 * 44.45),
-        ));
-        let canvas = fitting_canvas(&document);
-        assert!(canvas.height_mm >= 42.0 * 44.45);
-        assert!(canvas.height_mm > before);
     }
 }

@@ -5,7 +5,7 @@ use eframe::egui::{
 };
 use rackcraft_engine::{
     Arrow, Canvas, Color, ConnectorEnd, ConnectorId, Document, DrawPath, Item, LineStyle,
-    PathCommand, Point, Routing, SnapKind, SnapResult,
+    PathCommand, Point, Rect as DocRect, Routing, SnapKind, SnapResult,
 };
 use rackcraft_io::Master;
 
@@ -34,27 +34,48 @@ impl Default for View {
 
 impl View {
     /// Fit a document canvas inside a screen area with a margin.
+    #[cfg(test)]
     pub fn fit(&mut self, area: Rect, canvas: &Canvas) {
-        let width = canvas.width_mm.max(1.0) as f32;
-        let height = canvas.height_mm.max(1.0) as f32;
-        let margin = 36.0;
-        let available_w = (area.width() - margin * 2.0).max(80.0);
-        let available_h = (area.height() - margin * 2.0).max(80.0);
+        let bounds = DocRect::new(
+            0.0,
+            0.0,
+            canvas.width_mm.max(1.0),
+            canvas.height_mm.max(1.0),
+        );
+        self.fit_bounds(area, bounds, 36.0);
+    }
+
+    /// Fit an arbitrary document-space rectangle inside a screen area.
+    ///
+    /// The workspace is infinite: fitting uses the content bounds, not the
+    /// saved page size, so a large map or a 42U rack fills the view.
+    pub fn fit_bounds(&mut self, area: Rect, bounds: DocRect, margin: f32) {
+        let width = bounds.width.max(1.0) as f32;
+        let height = bounds.height.max(1.0) as f32;
+        let margin = margin.max(0.0);
+        let available_w = (area.width() - margin * 2.0).max(60.0);
+        let available_h = (area.height() - margin * 2.0).max(60.0);
         self.zoom = (available_w / width)
             .min(available_h / height)
-            .clamp(0.08, 8.0);
+            .clamp(0.04, 8.0);
         self.pan = Vec2::new(
-            (area.width() - width * self.zoom) * 0.5,
-            (area.height() - height * self.zoom) * 0.5,
+            area.width() * 0.5 - (bounds.x as f32 + width * 0.5) * self.zoom,
+            area.height() * 0.5 - (bounds.y as f32 + height * 0.5) * self.zoom,
         );
         self.initialized = true;
     }
 
-    /// Fit with padding when the view has never been initialized.
-    pub fn ensure_fit(&mut self, area: Rect, canvas: &Canvas) {
+    /// Fit content with padding when the view has never been initialized.
+    pub fn ensure_fit_bounds(&mut self, area: Rect, bounds: DocRect, margin: f32) {
         if !self.initialized || !area.width().is_finite() || area.width() < 10.0 {
-            self.fit(area, canvas);
+            self.fit_bounds(area, bounds, margin);
         }
+    }
+
+    /// Reset to the default infinite workspace view (no content to fit).
+    pub fn reset_default(&mut self) {
+        *self = Self::default();
+        self.initialized = true;
     }
 
     /// Convert a document point (mm) to screen coordinates.
@@ -77,6 +98,7 @@ impl View {
     }
 
     /// Rectangle of the document canvas in screen coordinates.
+    #[cfg(test)]
     #[must_use]
     pub fn canvas_rect(&self, origin: Pos2, canvas: &Canvas) -> Rect {
         Rect::from_min_size(
@@ -105,61 +127,55 @@ impl View {
     }
 }
 
-/// Paint the canvas paper, shadow and engineering grid.
+/// Paint the infinite workspace background and engineering grid.
+///
+/// The saved page size is only used for PDF/print; in the UI the grid covers
+/// the whole canvas area so large network maps and tall racks never sit on a
+/// small floating sheet.
 pub fn paint_background(painter: &egui::Painter, area: Rect, view: &View, canvas: &Canvas) {
-    painter.rect_filled(area, CornerRadius::ZERO, Color32::from_rgb(15, 17, 22));
-    let canvas_rect = view.canvas_rect(area.min, canvas);
-    painter.rect_filled(
-        canvas_rect.translate(vec2(0.0, 7.0)).expand(1.0),
-        CornerRadius::same(4),
-        Color32::from_black_alpha(80),
-    );
-    painter.rect(
-        canvas_rect,
-        CornerRadius::same(4),
-        color_to_egui(canvas.background),
-        Stroke::new(1.0, theme::BORDER_STRONG),
-        StrokeKind::Inside,
-    );
+    painter.rect_filled(area, CornerRadius::ZERO, color_to_egui(canvas.background));
+    if !canvas.show_grid || canvas.grid_mm <= 0.0 {
+        return;
+    }
+    let mut spacing = canvas.grid_mm as f32 * view.zoom;
+    while spacing > 0.0 && spacing < 6.0 {
+        spacing *= 5.0;
+    }
+    if spacing < 6.0 {
+        return;
+    }
+    let origin = pos2(area.min.x + view.pan.x, area.min.y + view.pan.y);
+    let start_x = area.left() + (origin.x - area.left()).rem_euclid(spacing);
+    let start_y = area.top() + (origin.y - area.top()).rem_euclid(spacing);
 
-    if canvas.show_grid && canvas.grid_mm > 0.0 {
-        let spacing = canvas.grid_mm as f32 * view.zoom;
-        if spacing >= 6.0 {
-            let clip = painter.clip_rect();
-            let clip = clip.intersect(canvas_rect);
-            if clip.is_positive() {
-                let mut x = canvas_rect.left() + spacing;
-                let mut index = 1;
-                while x < canvas_rect.right() {
-                    let colour = if index % 5 == 0 {
-                        Color32::from_rgba_unmultiplied(96, 108, 128, 35)
-                    } else {
-                        Color32::from_rgba_unmultiplied(82, 92, 110, 18)
-                    };
-                    painter.line_segment(
-                        [pos2(x, clip.top()), pos2(x, clip.bottom())],
-                        Stroke::new(1.0, colour),
-                    );
-                    x += spacing;
-                    index += 1;
-                }
-                let mut y = canvas_rect.top() + spacing;
-                let mut index = 1;
-                while y < canvas_rect.bottom() {
-                    let colour = if index % 5 == 0 {
-                        Color32::from_rgba_unmultiplied(96, 108, 128, 35)
-                    } else {
-                        Color32::from_rgba_unmultiplied(82, 92, 110, 18)
-                    };
-                    painter.line_segment(
-                        [pos2(clip.left(), y), pos2(clip.right(), y)],
-                        Stroke::new(1.0, colour),
-                    );
-                    y += spacing;
-                    index += 1;
-                }
-            }
-        }
+    let mut x = start_x;
+    while x <= area.right() {
+        let index = ((x - origin.x) / spacing).round() as i64;
+        let colour = if index.rem_euclid(5) == 0 {
+            Color32::from_rgba_unmultiplied(96, 108, 128, 35)
+        } else {
+            Color32::from_rgba_unmultiplied(82, 92, 110, 18)
+        };
+        painter.line_segment(
+            [pos2(x, area.top()), pos2(x, area.bottom())],
+            Stroke::new(1.0, colour),
+        );
+        x += spacing;
+    }
+
+    let mut y = start_y;
+    while y <= area.bottom() {
+        let index = ((y - origin.y) / spacing).round() as i64;
+        let colour = if index.rem_euclid(5) == 0 {
+            Color32::from_rgba_unmultiplied(96, 108, 128, 35)
+        } else {
+            Color32::from_rgba_unmultiplied(82, 92, 110, 18)
+        };
+        painter.line_segment(
+            [pos2(area.left(), y), pos2(area.right(), y)],
+            Stroke::new(1.0, colour),
+        );
+        y += spacing;
     }
 }
 
@@ -949,6 +965,20 @@ mod tests {
         let rect = view.canvas_rect(area().min, &canvas);
         assert!(rect.width() <= area().width());
         assert!(rect.height() <= area().height());
+        assert!(view.initialized);
+    }
+
+    #[test]
+    fn fit_bounds_frames_a_42u_rack() {
+        let mut view = View::default();
+        let bounds = DocRect::new(0.0, 0.0, 600.0, 42.0 * 44.45);
+        view.fit_bounds(area(), bounds, 36.0);
+        let top_left = view.doc_to_screen(area().min, Point::new(bounds.x, bounds.y));
+        let bottom_right =
+            view.doc_to_screen(area().min, Point::new(bounds.right(), bounds.bottom()));
+        assert!(top_left.y >= area().top() - 0.5);
+        assert!(bottom_right.y <= area().bottom() + 0.5);
+        assert!(view.zoom > 0.2);
         assert!(view.initialized);
     }
 }
