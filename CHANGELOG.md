@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.3 — 2026-11-30
+
+- **Infinite workspace:** the central canvas is now an endless grid instead of
+  a floating page. Large network maps and 42U+ racks can be placed anywhere,
+  including negative coordinates, without a page boundary.
+- **Fit to content:** Fit frames the actual item and connector bounds; it no
+  longer fits the saved page.
+- **Free placement:** item drop, drag and connector points are no longer
+  clamped to the page. The document page size remains only for PDF export.
+- **Adaptive grid:** the grid coarsens automatically at low zoom so the whole
+  workspace stays readable.
+- **Tests:** 44 engine, 33 io and 7 UI tests, including infinite-canvas fit.
+
 ## 0.2.2 — 2026-11-24
 
 - **Large stencils / 42U racks:** the page grows automatically when an item is
