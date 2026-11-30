@@ -337,7 +337,7 @@
   "bug_hunt_2026_11_27": {
     "model": "opencode-go/hungerg-free",
     "concurrent": 5,
-    "status": "in_progress_after_reboot",
+    "status": "partially_done_model_unavailable",
     "sessions": {
       "diagramcraft": "ses_de20ef711ffeqIAFrD52jBu6Rf",
       "projectcraft": "ses_de20ef70bffe4ZytuO1Ul83kUb",
@@ -357,14 +357,14 @@
       "tests+clippy+CI green"
     ],
     "provider_limit": 5,
-    "active": [
+    "active": [],
+    "queued": [
       "diagramcraft",
       "mastercraft",
       "circuitcraft",
       "geocraft",
       "simcraft"
     ],
-    "queued": [],
     "reboot": "VPS restart killed agents and cleared /tmp; toolchain reinstall in progress; five active sessions relaunched",
     "results": {
       "musiccraft": {
@@ -398,6 +398,7 @@
         "ci": "success",
         "status": "done"
       }
-    }
+    },
+    "model_unavailable": "opencode-go/hungerg-free removed from catalog on 2026-11-30"
   }
 }

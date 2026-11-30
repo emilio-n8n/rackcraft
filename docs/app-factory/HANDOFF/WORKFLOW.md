@@ -189,3 +189,11 @@ StreamCraft (`0861d9d`, 53 tests + 2 X11), CI vertes.
 Le VPS a redémarré : les 5 agents actifs ont été coupés et `/tmp` a été vidé.
 L'outillage est réinstallé et les 5 sessions actives ont été relancées. Les 5
 apps en attente le restent jusqu'à la libération d'un slot provider.
+
+### Modèle HungerG free indisponible
+
+Le 30 novembre 2026, `opencode-go/hungerg-free` a disparu du catalogue : les
+agents restants ont renvoyé `Model unavailable`. Les 5 apps déjà traitées
+(MusicCraft, FormCraft, MathCraft, ProjectCraft, StreamCraft) ont leurs commits
+et CI vertes. DiagramCraft, MasterCraft, CircuitCraft, GeoCraft et SimCraft
+n'ont pas été modifiés. Relance à faire avec un modèle de remplacement.
