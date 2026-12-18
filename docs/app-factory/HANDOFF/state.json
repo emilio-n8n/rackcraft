@@ -2,18 +2,19 @@
   "generated": "2026-11-22",
   "rackcraft": {
     "repo": "emilio-n8n/rackcraft",
-    "commit": "740cfc7",
+    "commit": "d9c12ff",
     "status": "outside ArtCraft portfolio",
-    "note": "Projet d'un ami, ne pas publier dans ArtCraft; correctifs ciblés demandés par le propriétaire. v0.2.4: packs réseau + bibliothèque persistante + ancres par défaut. Sous-agent DeepSeek sur feat/steup-2026-12 pour v0.3.0.",
-    "tag": "v0.2.4",
+    "note": "Projet d'un ami, ne pas publier dans ArtCraft; correctifs ciblés demandés par le propriétaire. v0.3.0: édition directe (resize/nudge/copier-coller/lock/z-order), sauvegardes atomiques, récents, recovery autosave, contrôles workspace.",
+    "tag": "v0.3.0",
     "release": "published",
     "appimage": "rackcraft-x86_64.AppImage",
     "workspace": "infinite grid; no page bounds; fit to content",
-    "appimage_sha256": "d8f99205f3068f784ed8c6bdead92eda2aaaeb4778910a8170cdca98a18a42ed",
-    "release_url": "https://github.com/emilio-n8n/rackcraft/releases/tag/v0.2.4",
+    "appimage_sha256": "917b070e1b1bf981c9e2f6101f12a1a7e7aea36ffc73be0735a8cdd3037e0b29",
+    "release_url": "https://github.com/emilio-n8n/rackcraft/releases/tag/v0.3.0",
     "stencils": "5 bundled packs (152 masters) + persistent user library",
     "steup_branch": "feat/steup-2026-12",
-    "steup_target": "v0.3.0"
+    "steup_target": "v0.3.0",
+    "steup_status": "merged into main (d9c12ff)"
   },
   "craftkit": {
     "repo": "emilio-n8n/craftkit",

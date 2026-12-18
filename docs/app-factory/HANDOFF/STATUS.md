@@ -7,7 +7,7 @@
 | CraftKit `main` | `8b88798` |
 | CraftKit tag bibliothèque | `v0.1.0` |
 | Tests CraftKit | 35 |
-| RackCraft | `740cfc7`, `v0.2.4` publiée, AppImage validée |
+| RackCraft | `d9c12ff`, `v0.3.0` publiée, AppImage validée |
 | Agents simultanés max | **5** |
 | Modèle agents | `opencode-go/hy4-flash-free` |
 
