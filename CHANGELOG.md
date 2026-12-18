@@ -27,6 +27,9 @@
   (`ResizeHandle`, bounds/lock/z-order helpers, workspace bounds, history
   revision) and a filesystem/JSON `rackcraft-io` project store for atomic
   saves, recent files and recovery.
+- **Tests:** 52 engine, 47 io and 12 UI tests, including resize geometry,
+  locked-item guards, connector follow-through, atomic save/recovery parsing
+  and view/zoom controls.
 
 ## 0.2.4 — 2026-12-15
 

@@ -135,7 +135,7 @@ pub enum InspectorAction {
     /// No action.
     None,
     /// Apply the edited fields.
-    Apply(InspectorForm),
+    Apply(Box<InspectorForm>),
     /// Delete the selected item.
     Delete,
     /// Duplicate the selected item.
@@ -388,7 +388,7 @@ pub fn show(
             .min_size(egui::vec2(120.0, 28.0)),
         );
         if apply.clicked() {
-            action = InspectorAction::Apply(form.clone());
+            action = InspectorAction::Apply(Box::new(form.clone()));
         }
         if ui
             .add(

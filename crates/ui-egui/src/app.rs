@@ -711,15 +711,15 @@ impl RackCraftApp {
             Err(err) => {
                 self.status = Status::error("Could not open project");
                 self.error_dialog = Some(format!("Could not open {}:\n\n{err}", path.display()));
-                if !path.exists() && self.recent.remove(path) {
-                    if let Some(dir) = &self.config_dir
-                        && let Err(save_err) = self.recent.save(dir)
-                    {
-                        self.error_dialog = Some(format!(
-                            "Could not open {}.\n\n{err}\n\nCould not update recent files: {save_err}",
-                            path.display()
-                        ));
-                    }
+                if !path.exists()
+                    && self.recent.remove(path)
+                    && let Some(dir) = &self.config_dir
+                    && let Err(save_err) = self.recent.save(dir)
+                {
+                    self.error_dialog = Some(format!(
+                        "Could not open {}.\n\n{err}\n\nCould not update recent files: {save_err}",
+                        path.display()
+                    ));
                 }
             }
         }
@@ -1129,7 +1129,7 @@ impl RackCraftApp {
     }
 
     fn handle_shortcuts(&mut self, ui: &egui::Ui) {
-        if ui.ctx().egui_wants_keyboard_input() {
+        if self.recovery_prompt.is_some() || ui.ctx().egui_wants_keyboard_input() {
             return;
         }
         let mut action = None;
@@ -1176,8 +1176,9 @@ impl RackCraftApp {
                 action = Some(UiAction::Nudge(0.0, -1.0));
             } else if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
                 action = Some(UiAction::Nudge(0.0, 1.0));
-            } else if input.consume_key(Modifiers::COMMAND, Key::Plus)
-                || input.consume_key(Modifiers::COMMAND, Key::Equals)
+            } else if input.consume_key(Modifiers::COMMAND, Key::Equals)
+                || input.consume_key(Modifiers::COMMAND, Key::Plus)
+                || input.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Plus)
             {
                 action = Some(UiAction::ZoomIn);
             } else if input.consume_key(Modifiers::COMMAND, Key::Minus) {
@@ -1600,7 +1601,7 @@ impl RackCraftApp {
         if let Some(action) = item_action {
             match action {
                 inspector::InspectorAction::None => {}
-                inspector::InspectorAction::Apply(form) => self.apply_form(form),
+                inspector::InspectorAction::Apply(form) => self.apply_form(*form),
                 inspector::InspectorAction::Delete => self.delete_selected(),
                 inspector::InspectorAction::Duplicate => self.duplicate_selected(),
                 inspector::InspectorAction::Lock(locked) => self.set_selected_locked(locked),
@@ -2000,10 +2001,12 @@ impl RackCraftApp {
                     rect,
                     &self.view,
                     document,
-                    self.selection,
-                    self.hovered,
-                    preview,
-                    self.show_labels,
+                    canvas::PaintOptions {
+                        selected: self.selection,
+                        hovered: self.hovered,
+                        preview,
+                        show_labels: self.show_labels,
+                    },
                 );
                 canvas::paint_connectors(
                     &painter,
@@ -2159,15 +2162,18 @@ impl RackCraftApp {
                     || "an unsaved document".to_owned(),
                     |path| path.display().to_string(),
                 );
-                egui::Window::new("Recover unsaved work")
-                    .collapsible(false)
-                    .resizable(false)
-                    .default_width(460.0)
-                    .show(ctx, |ui| {
+                egui::Modal::new(egui::Id::unique("recover-unsaved-work")).show(ctx, |ui| {
+                        ui.set_width(430.0);
+                        ui.label(
+                            RichText::new("Recover unsaved work")
+                                .size(14.0)
+                                .strong()
+                                .color(theme::TEXT),
+                        );
+                        ui.add_space(4.0);
                         ui.label(
                             RichText::new("A recovery copy of unsaved work was found.")
-                                .size(12.5)
-                                .strong()
+                                .size(12.0)
                                 .color(theme::TEXT),
                         );
                         ui.add_space(4.0);

@@ -257,16 +257,26 @@ pub fn paint_background(painter: &egui::Painter, area: Rect, view: &View, canvas
     }
 }
 
+/// Selection and display options for painting a document.
+#[derive(Debug, Clone, Copy)]
+pub struct PaintOptions {
+    /// Selected item id.
+    pub selected: Option<u64>,
+    /// Hovered item id.
+    pub hovered: Option<u64>,
+    /// Optional drag/resize preview `(id, position, size)`.
+    pub preview: Option<(u64, Point, Size)>,
+    /// Show labels for every item, not just selected/hovered/racks.
+    pub show_labels: bool,
+}
+
 /// Paint every item in painter order, including selection, ports and labels.
 pub fn paint_document(
     painter: &egui::Painter,
     area: Rect,
     view: &View,
     document: &Document,
-    selected: Option<u64>,
-    hovered: Option<u64>,
-    preview: Option<(u64, Point, Size)>,
-    show_labels: bool,
+    options: PaintOptions,
 ) {
     if document.items.is_empty() {
         let center = area.center() + vec2(0.0, -18.0);
@@ -289,7 +299,8 @@ pub fn paint_document(
     let mut items: Vec<&Item> = document.items.iter().collect();
     items.sort_by_key(|item| (item.z_index, item.id));
     for item in items {
-        let (position, size) = preview
+        let (position, size) = options
+            .preview
             .filter(|(id, ..)| *id == item.id)
             .map_or((item.position, item.size), |(_, position, size)| {
                 (position, size)
@@ -298,27 +309,36 @@ pub fn paint_document(
             painter,
             area,
             view,
-            item,
-            position,
-            size,
-            selected == Some(item.id),
-            hovered == Some(item.id),
-            show_labels,
+            &ItemPaint {
+                item,
+                position,
+                size,
+                selected: options.selected == Some(item.id),
+                hovered: options.hovered == Some(item.id),
+                show_labels: options.show_labels,
+            },
         );
     }
 }
 
-fn paint_item(
-    painter: &egui::Painter,
-    area: Rect,
-    view: &View,
-    item: &Item,
+struct ItemPaint<'a> {
+    item: &'a Item,
     position: Point,
     size: Size,
     selected: bool,
     hovered: bool,
     show_labels: bool,
-) {
+}
+
+fn paint_item(painter: &egui::Painter, area: Rect, view: &View, paint: &ItemPaint<'_>) {
+    let ItemPaint {
+        item,
+        position,
+        size,
+        selected,
+        hovered,
+        show_labels,
+    } = *paint;
     let origin = area.min;
     let bounds = item_screen_rect(area, view, position, size);
     if !bounds.expand(40.0).intersects(area) {
