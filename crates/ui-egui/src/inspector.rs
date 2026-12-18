@@ -2,17 +2,27 @@
 
 use eframe::egui::{self, Color32, CornerRadius, RichText, Sense, Stroke};
 use rackcraft_engine::{
-    Arrow, Color, Connector, ConnectorEnd, ConnectorId, Document, Item, ItemId, LineStyle, Routing,
-    ShapeField,
+    Arrow, Color, Connector, ConnectorEnd, ConnectorId, Document, Item, ItemId, LineStyle,
+    MIN_ITEM_SIZE_MM, Routing, ShapeField,
 };
 
 use crate::theme;
 
 /// Editable copy of the fields shown in the inspector.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct InspectorForm {
     /// Item this form belongs to.
     pub item_id: ItemId,
+    /// Display name shown on the canvas.
+    pub name: String,
+    /// Horizontal position in millimetres.
+    pub x: f64,
+    /// Vertical position in millimetres.
+    pub y: f64,
+    /// Width in millimetres.
+    pub width: f64,
+    /// Height in millimetres.
+    pub height: f64,
     /// Stencil manufacturer field.
     pub manufacturer: String,
     /// Stencil part-number field.
@@ -37,6 +47,11 @@ impl InspectorForm {
     pub fn from_item(item: &Item) -> Self {
         Self {
             item_id: item.id,
+            name: item.name.clone(),
+            x: item.position.x,
+            y: item.position.y,
+            width: item.size.width,
+            height: item.size.height,
             manufacturer: item
                 .shape_value_any(&["Manufacturer", "Vendor", "Brand"])
                 .unwrap_or("")
@@ -120,11 +135,17 @@ pub enum InspectorAction {
     /// No action.
     None,
     /// Apply the edited fields.
-    Apply(InspectorForm),
+    Apply(Box<InspectorForm>),
     /// Delete the selected item.
     Delete,
     /// Duplicate the selected item.
     Duplicate,
+    /// Lock or unlock the selected item.
+    Lock(bool),
+    /// Raise the selected item above every other item.
+    BringToFront,
+    /// Lower the selected item beneath every other item.
+    SendToBack,
 }
 
 /// Draw the inspector panel.
@@ -137,7 +158,7 @@ pub fn show(
     let mut action = InspectorAction::None;
 
     ui.horizontal(|ui| {
-        theme::section_label(ui, "Shape data");
+        theme::section_label(ui, "Inspector");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if let Some(item) = selection.and_then(|id| document.item(id)) {
                 theme::badge(ui, &format!("#{}", item.id), theme::FAINT);
@@ -209,11 +230,113 @@ pub fn show(
                         theme::SNAP,
                     );
                 }
+                if item.locked {
+                    theme::badge(ui, "LOCKED", theme::WARNING);
+                }
             });
         });
 
     ui.add_space(8.0);
-    theme::section_label(ui, "Manufacturer");
+    theme::section_label(ui, "Geometry");
+    egui::Frame::new()
+        .fill(theme::PANEL)
+        .stroke(Stroke::new(1.0, theme::BORDER))
+        .corner_radius(CornerRadius::same(7))
+        .inner_margin(egui::Margin::same(9))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            egui::Grid::new(("geometry", item.id))
+                .num_columns(2)
+                .spacing([10.0, 5.0])
+                .show(ui, |ui| {
+                    let enabled = !item.locked;
+                    ui.label(RichText::new("Position X").size(10.0).color(theme::MUTED));
+                    ui.add_enabled(
+                        enabled,
+                        egui::DragValue::new(&mut form.x)
+                            .speed(0.5)
+                            .range(-100_000.0..=100_000.0)
+                            .suffix(" mm"),
+                    );
+                    ui.end_row();
+                    ui.label(RichText::new("Position Y").size(10.0).color(theme::MUTED));
+                    ui.add_enabled(
+                        enabled,
+                        egui::DragValue::new(&mut form.y)
+                            .speed(0.5)
+                            .range(-100_000.0..=100_000.0)
+                            .suffix(" mm"),
+                    );
+                    ui.end_row();
+                    ui.label(RichText::new("Width").size(10.0).color(theme::MUTED));
+                    ui.add_enabled(
+                        enabled,
+                        egui::DragValue::new(&mut form.width)
+                            .speed(0.5)
+                            .range(MIN_ITEM_SIZE_MM..=100_000.0)
+                            .suffix(" mm"),
+                    );
+                    ui.end_row();
+                    ui.label(RichText::new("Height").size(10.0).color(theme::MUTED));
+                    ui.add_enabled(
+                        enabled,
+                        egui::DragValue::new(&mut form.height)
+                            .speed(0.5)
+                            .range(MIN_ITEM_SIZE_MM..=100_000.0)
+                            .suffix(" mm"),
+                    );
+                    ui.end_row();
+                });
+            ui.add_space(5.0);
+            let mut locked = item.locked;
+            if ui
+                .checkbox(
+                    &mut locked,
+                    RichText::new("Locked item").size(10.5).color(theme::TEXT),
+                )
+                .on_hover_text("Prevent moving, resizing, reordering and deleting this item")
+                .changed()
+            {
+                action = InspectorAction::Lock(locked);
+            }
+            ui.add_space(3.0);
+            ui.horizontal(|ui| {
+                let enabled = !item.locked;
+                if ui
+                    .add_enabled(
+                        enabled,
+                        egui::Button::new(RichText::new("Bring to front").size(10.0))
+                            .fill(theme::RAISED)
+                            .corner_radius(CornerRadius::same(5)),
+                    )
+                    .on_hover_text("Draw this item above the others")
+                    .clicked()
+                {
+                    action = InspectorAction::BringToFront;
+                }
+                if ui
+                    .add_enabled(
+                        enabled,
+                        egui::Button::new(RichText::new("Send to back").size(10.0))
+                            .fill(theme::RAISED)
+                            .corner_radius(CornerRadius::same(5)),
+                    )
+                    .on_hover_text("Draw this item behind the others")
+                    .clicked()
+                {
+                    action = InspectorAction::SendToBack;
+                }
+            });
+            ui.label(
+                RichText::new("Drag the corner or edge handles on the canvas to resize.")
+                    .size(9.0)
+                    .color(theme::FAINT),
+            );
+        });
+
+    ui.add_space(8.0);
+    theme::section_label(ui, "Shape data");
+    field(ui, "Display name", "Shown on canvas", &mut form.name);
     field(ui, "Manufacturer", "e.g. RackCraft", &mut form.manufacturer);
     field(ui, "Part Number", "e.g. RC-PP-24C6", &mut form.part_number);
     field(
@@ -265,7 +388,7 @@ pub fn show(
             .min_size(egui::vec2(120.0, 28.0)),
         );
         if apply.clicked() {
-            action = InspectorAction::Apply(form.clone());
+            action = InspectorAction::Apply(Box::new(form.clone()));
         }
         if ui
             .add(
@@ -562,9 +685,11 @@ fn empty_state(ui: &mut egui::Ui, document: &Document) {
     ui.add_space(10.0);
     theme::section_label(ui, "Tips");
     for tip in [
-        "Wheel zooms under the cursor.",
-        "Middle-drag or space-drag pans.",
+        "Wheel zooms under the cursor; middle-drag or space-drag pans.",
         "V selects; C draws cables between connection points.",
+        "Arrow keys nudge 1 mm; Shift+arrows nudge 10 mm.",
+        "Drag a corner or edge handle to resize; Shift keeps the aspect ratio.",
+        "Ctrl+C / Ctrl+V copy and paste the selected item.",
         "Click a cable in Select mode to edit its label and style.",
         "Green rings show rack-U and port snapping.",
         "Ctrl+E exports a vector PDF; Ctrl+Z undoes.",
@@ -574,5 +699,37 @@ fn empty_state(ui: &mut egui::Ui, document: &Document) {
                 .size(10.0)
                 .color(theme::MUTED),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rackcraft_engine::{Point, Size, StencilRef};
+
+    fn item() -> Item {
+        let mut item = Item::new(
+            StencilRef::default(),
+            "Switch",
+            Point::new(10.0, 20.0),
+            Size::new(100.0, 40.0),
+        );
+        item.id = 7;
+        item.set_shape_value("Manufacturer", "RackCraft");
+        item
+    }
+
+    #[test]
+    fn form_tracks_name_geometry_and_dirty_state() {
+        let item = item();
+        let mut form = InspectorForm::from_item(&item);
+        assert_eq!(form.name, "Switch");
+        assert_eq!((form.x, form.y), (10.0, 20.0));
+        assert_eq!((form.width, form.height), (100.0, 40.0));
+        assert!(!form.is_dirty(&item));
+
+        form.width = 120.0;
+        form.name = "Core switch".to_owned();
+        assert!(form.is_dirty(&item));
     }
 }

@@ -277,7 +277,10 @@ pub struct Item {
     /// Painter's order (higher draws on top).
     #[serde(default)]
     pub z_index: i32,
-    /// Locked items cannot be moved or selected for editing.
+    /// Locked items cannot be moved, resized, reordered or deleted.
+    ///
+    /// They can still be selected so the inspector can unlock them or edit
+    /// their documentation fields.
     #[serde(default)]
     pub locked: bool,
 }
@@ -503,6 +506,9 @@ const fn default_canvas_color() -> Color {
 /// Extra room kept around content when the canvas grows automatically.
 pub const CANVAS_GROW_MARGIN_MM: f64 = 80.0;
 
+/// Smallest width or height an item can be resized to, in millimetres.
+pub const MIN_ITEM_SIZE_MM: f64 = 2.0;
+
 impl Default for Canvas {
     fn default() -> Self {
         Self {
@@ -642,6 +648,156 @@ impl Document {
         copy.position = copy.position.translated(offset_mm, offset_mm);
         copy.locked = false;
         Some(self.add_item(copy))
+    }
+
+    /// Translate an unlocked item by a delta in millimetres.
+    ///
+    /// Returns `true` when the position actually changed. Non-finite deltas,
+    /// missing items and locked items are ignored.
+    pub fn move_item(&mut self, id: ItemId, dx: f64, dy: f64) -> bool {
+        if !dx.is_finite() || !dy.is_finite() || (dx == 0.0 && dy == 0.0) {
+            return false;
+        }
+        let Some(item) = self.item(id) else {
+            return false;
+        };
+        if item.locked {
+            return false;
+        }
+        let position = item.position.translated(dx, dy);
+        self.set_item_bounds_unchecked(id, position, item.size)
+    }
+
+    /// Move and/or resize an unlocked item in one undo-friendly step.
+    ///
+    /// The size is clamped to at least [`MIN_ITEM_SIZE_MM`]; non-finite input
+    /// returns `false` and leaves the document untouched. The canvas grows to
+    /// keep the item in view.
+    pub fn set_item_bounds(&mut self, id: ItemId, position: Point, size: Size) -> bool {
+        if !position.x.is_finite()
+            || !position.y.is_finite()
+            || !size.width.is_finite()
+            || !size.height.is_finite()
+        {
+            return false;
+        }
+        let Some(item) = self.item(id) else {
+            return false;
+        };
+        if item.locked {
+            return false;
+        }
+        let size = Size::new(
+            size.width.max(MIN_ITEM_SIZE_MM),
+            size.height.max(MIN_ITEM_SIZE_MM),
+        );
+        self.set_item_bounds_unchecked(id, position, size)
+    }
+
+    fn set_item_bounds_unchecked(&mut self, id: ItemId, position: Point, size: Size) -> bool {
+        let Some(item) = self.item_mut(id) else {
+            return false;
+        };
+        if item.position == position && item.size == size {
+            return false;
+        }
+        item.position = position;
+        item.size = size;
+        let bounds = item.bounds();
+        self.canvas.grow_to_include(bounds, CANVAS_GROW_MARGIN_MM);
+        true
+    }
+
+    /// Lock or unlock an item.
+    ///
+    /// Returns `true` when the flag changed.
+    pub fn set_item_locked(&mut self, id: ItemId, locked: bool) -> bool {
+        let Some(item) = self.item_mut(id) else {
+            return false;
+        };
+        if item.locked == locked {
+            return false;
+        }
+        item.locked = locked;
+        true
+    }
+
+    /// Raise an unlocked item above every other item.
+    ///
+    /// Returns `true` when the painter order changed.
+    pub fn bring_to_front(&mut self, id: ItemId) -> bool {
+        let Some(index) = self
+            .items
+            .iter()
+            .position(|item| item.id == id && !item.locked)
+        else {
+            return false;
+        };
+        let top = self
+            .items
+            .iter()
+            .map(|item| item.z_index)
+            .max()
+            .unwrap_or(0);
+        if self.items[index].z_index == top
+            && self
+                .items
+                .iter()
+                .filter(|item| item.id != id)
+                .all(|item| item.z_index < top)
+        {
+            return false;
+        }
+        self.items[index].z_index = top.saturating_add(1);
+        true
+    }
+
+    /// Lower an unlocked item beneath every other item.
+    ///
+    /// Returns `true` when the painter order changed.
+    pub fn send_to_back(&mut self, id: ItemId) -> bool {
+        let Some(index) = self
+            .items
+            .iter()
+            .position(|item| item.id == id && !item.locked)
+        else {
+            return false;
+        };
+        let bottom = self
+            .items
+            .iter()
+            .map(|item| item.z_index)
+            .min()
+            .unwrap_or(0);
+        if self.items[index].z_index == bottom
+            && self
+                .items
+                .iter()
+                .filter(|item| item.id != id)
+                .all(|item| item.z_index > bottom)
+        {
+            return false;
+        }
+        self.items[index].z_index = bottom.saturating_sub(1);
+        true
+    }
+
+    /// Bounds of all items plus any connector endpoints, if anything is drawn.
+    ///
+    /// Used by Fit so free connector anchors outside every item stay visible.
+    #[must_use]
+    pub fn workspace_bounds(&self) -> Option<Rect> {
+        let mut bounds = self.content_bounds();
+        for connector in &self.connectors {
+            for end in [&connector.from, &connector.to] {
+                let Some(point) = self.resolve_connector_end(end) else {
+                    continue;
+                };
+                let point_bounds = Rect::new(point.x, point.y, 0.0, 0.0);
+                bounds = Some(bounds.map_or(point_bounds, |rect| rect.union(point_bounds)));
+            }
+        }
+        bounds
     }
 
     /// Topmost item under a point (locked items are ignored when unlocked_only).
@@ -848,6 +1004,108 @@ mod tests {
             item.absolute_connections(),
             vec![Point::new(130.65, 42.225)]
         );
+    }
+
+    #[test]
+    fn move_and_resize_record_canvas_growth_and_ignore_locked() {
+        let mut doc = Document::new("Edit");
+        let id = doc.add_item(sample_item());
+        assert!(doc.move_item(id, 5.0, -2.5));
+        assert_eq!(doc.item(id).unwrap().position, Point::new(15.0, 17.5));
+
+        assert!(doc.set_item_bounds(id, Point::new(15.0, 17.5), Size::new(200.0, 100.0)));
+        assert_eq!(doc.item(id).unwrap().size, Size::new(200.0, 100.0));
+        // Normalized connection points follow the new size.
+        assert_eq!(
+            doc.item(id).unwrap().absolute_connections(),
+            vec![Point::new(65.0, 67.5)]
+        );
+
+        // The minimum size is enforced and non-finite input is rejected.
+        assert!(doc.set_item_bounds(id, Point::new(0.0, 0.0), Size::new(0.5, -3.0)));
+        assert_eq!(
+            doc.item(id).unwrap().size,
+            Size::new(MIN_ITEM_SIZE_MM, MIN_ITEM_SIZE_MM)
+        );
+        assert!(!doc.set_item_bounds(id, Point::new(f64::NAN, 0.0), Size::new(10.0, 10.0)));
+
+        assert!(doc.set_item_locked(id, true));
+        assert!(!doc.move_item(id, 1.0, 1.0));
+        assert!(!doc.set_item_bounds(id, Point::new(50.0, 50.0), Size::new(50.0, 50.0)));
+        assert!(doc.set_item_locked(id, false));
+    }
+
+    #[test]
+    fn resizing_keeps_connectors_attached_to_the_same_port() {
+        use crate::connector::{Connector, ConnectorEnd};
+
+        let mut doc = Document::new("Resize");
+        let id = doc.add_item(sample_item());
+        let other = doc.add_item(sample_item());
+        let cable = doc.add_connector(Connector::new(
+            ConnectorEnd::ConnectionPoint {
+                item_id: id,
+                connection_point: 0,
+            },
+            ConnectorEnd::ConnectionPoint {
+                item_id: other,
+                connection_point: 0,
+            },
+        ));
+        let before = doc
+            .resolve_connector(doc.connector(cable).unwrap())
+            .unwrap();
+        assert_eq!(before.0, Point::new(130.65, 42.225));
+
+        assert!(doc.set_item_bounds(
+            id,
+            Point::new(10.0, 20.0),
+            Size::new(482.6 * 2.0, 44.45 * 2.0)
+        ));
+        let after = doc
+            .resolve_connector(doc.connector(cable).unwrap())
+            .unwrap();
+        assert_eq!(after.0, Point::new(10.0 + 482.6 * 2.0 * 0.25, 20.0 + 44.45));
+    }
+
+    #[test]
+    fn z_order_moves_items_front_and_back() {
+        let mut doc = Document::new("Order");
+        let a = doc.add_item(sample_item());
+        let b = doc.add_item(sample_item());
+        let c = doc.add_item(sample_item());
+        assert!(doc.bring_to_front(a));
+        assert!(doc.item(a).unwrap().z_index > doc.item(c).unwrap().z_index);
+        assert!(!doc.bring_to_front(a), "already on top");
+        assert!(doc.send_to_back(a));
+        assert!(doc.item(a).unwrap().z_index < doc.item(b).unwrap().z_index);
+        assert!(!doc.send_to_back(a), "already at the back");
+        doc.set_item_locked(a, true);
+        assert!(!doc.bring_to_front(a));
+        assert!(!doc.send_to_back(a));
+    }
+
+    #[test]
+    fn workspace_bounds_include_free_connector_anchors() {
+        use crate::connector::{Connector, ConnectorEnd};
+
+        let mut doc = Document::new("Bounds");
+        let id = doc.add_item(sample_item());
+        doc.add_connector(Connector::new(
+            ConnectorEnd::ConnectionPoint {
+                item_id: id,
+                connection_point: 0,
+            },
+            ConnectorEnd::Free {
+                point: Point::new(900.0, -40.0),
+            },
+        ));
+        let bounds = doc.workspace_bounds().unwrap();
+        assert_eq!(bounds.left(), 10.0);
+        assert_eq!(bounds.top(), -40.0);
+        assert_eq!(bounds.right(), 900.0);
+        assert_eq!(bounds.bottom(), 64.45);
+        assert_eq!(Document::new("Empty").workspace_bounds(), None);
     }
 
     #[test]

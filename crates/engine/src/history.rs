@@ -17,6 +17,7 @@ pub struct History {
     redo: Vec<Document>,
     limit: usize,
     dirty: bool,
+    revision: u64,
 }
 
 impl History {
@@ -29,6 +30,7 @@ impl History {
             redo: Vec::new(),
             limit: DEFAULT_LIMIT,
             dirty: false,
+            revision: 0,
         }
     }
 
@@ -61,6 +63,7 @@ impl History {
         }
         self.redo.clear();
         self.dirty = true;
+        self.revision = self.revision.wrapping_add(1);
         true
     }
 
@@ -70,6 +73,7 @@ impl History {
         self.undo.clear();
         self.redo.clear();
         self.dirty = false;
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// Undo one step. Returns `true` if anything changed.
@@ -80,6 +84,7 @@ impl History {
         let current = std::mem::replace(&mut self.document, previous);
         self.redo.push(current);
         self.dirty = true;
+        self.revision = self.revision.wrapping_add(1);
         true
     }
 
@@ -91,6 +96,7 @@ impl History {
         let current = std::mem::replace(&mut self.document, next);
         self.undo.push(current);
         self.dirty = true;
+        self.revision = self.revision.wrapping_add(1);
         true
     }
 
@@ -115,6 +121,19 @@ impl History {
     /// Mark the current document as saved.
     pub fn mark_saved(&mut self) {
         self.dirty = false;
+    }
+
+    /// Mark the current document as unsaved (used when restoring a recovery).
+    pub fn mark_unsaved(&mut self) {
+        self.dirty = true;
+    }
+
+    /// Monotonic counter bumped whenever the document state changes.
+    ///
+    /// Used by autosave to avoid rewriting an unchanged recovery file.
+    #[must_use]
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Whether there are unsaved changes.
@@ -197,6 +216,24 @@ mod tests {
         history.undo();
         assert!(history.is_dirty());
         assert_eq!(history.document().items.len(), 0);
+    }
+
+    #[test]
+    fn revision_advances_on_changes_and_restore_marks_unsaved() {
+        let mut history = History::new(document_named("A"));
+        let start = history.revision();
+        assert!(!history.apply(|doc| doc.name = "A".into()));
+        assert_eq!(history.revision(), start, "no-op does not bump revision");
+        history.apply(|doc| doc.name = "B".into());
+        assert!(history.revision() > start);
+        let after_apply = history.revision();
+        history.undo();
+        assert!(history.revision() > after_apply);
+        history.redo();
+        history.replace(document_named("C"));
+        assert!(!history.is_dirty());
+        history.mark_unsaved();
+        assert!(history.is_dirty());
     }
 
     #[test]

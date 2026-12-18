@@ -21,16 +21,25 @@ It follows the layout and engineering conventions of the
 is a **community project**: it is not developed, endorsed or supported by
 Storytold or the ArtCraft team.
 
-> **Project status: 0.2.1 MVP.** Rack diagrams, network topology diagrams,
-> magnetically glued cables, vector PDF/Excel inventories, and Visio stencil
-> import (`.vssx` natively, legacy `.vss` through bundled `vss2xhtml`, LibreOffice
-> or a native metadata fallback).
+> **Project status: 0.3.0.** Rack diagrams, network topology diagrams,
+> magnetically glued cables, direct manipulation, crash-safe project recovery,
+> vector PDF/Excel inventories, and Visio stencil import (`.vssx` natively,
+> legacy `.vss` through bundled `vss2xhtml`, LibreOffice or a native metadata
+> fallback).
 
 ## What works
 
 - **Native, vector canvas** — infinite zoom to port level, pan, drag to place,
   select, duplicate and delete. Everything is drawn from embedded normalized
   paths, never from raster screenshots.
+- **Direct manipulation** — resize with eight canvas handles (Shift keeps the
+  aspect ratio) or exact millimetre fields in the inspector; arrow keys nudge
+  by 1 mm (Shift: 10 mm); `Ctrl+C`/`Ctrl+V` copy and paste; lock items and
+  change painter order without losing undo history. Attached cables follow
+  resized items automatically.
+- **Workspace controls** — Fit (including free connector anchors), zoom
+  in/out and 100% reset, plus status-bar toggles for grid, magnetic snapping
+  and labels for every item.
 - **Stencil browser** — bundled rack, structured-cabling and generic network
   packs (including L2/L3 switches, routers, firewalls, VPN, cloud, servers,
   storage and clients); import `.vssx` libraries, vendor `.zip` archives or
@@ -64,9 +73,14 @@ Storytold or the ArtCraft team.
   when a vendor package contains both formats.
 - **Self-contained documents** — save and open `.json` files with undo/redo
   history intact during the session. Documents do not need the original stencil
-  library to render or compute a BOM.
-- **Offline samples** — three realistic `.vssx` libraries ship in `samples/`,
-  including network symbols with four connection points; the binary's
+  library to render or compute a BOM. Saves are atomic (temporary file, flush,
+  rename).
+- **Recent files and recovery** — the last ten projects appear in a Recent
+  menu. Dirty work is autosaved to a crash-recovery journal in the per-user data
+  directory (`RACKCRAFT_DATA_DIR` override) and offered for restore on the next
+  launch; closing with unsaved changes asks to save, discard or cancel.
+- **Offline samples** — five `.vssx` libraries ship in `samples/` (three
+  hand-authored fixtures plus two public-domain network packs); the binary's
   `--sample` flag opens a ready-made rack.
 
 ## Quick start
@@ -94,9 +108,12 @@ library (a vendor `.zip` containing `.vssx`/`.vss` works directly), then drag a
 shape from the left panel onto the rack. Use **V** for
 selection and **C** to draw a cable between two ports (or free canvas points);
 click a cable in selection mode to edit its label, color, routing and arrows in
-the right panel. Middle-drag (or space-drag) pans; the wheel zooms under the
-cursor. **Inventory** shows the BOM; **Export PDF** writes the vector schematic
-and inventory, and **Export Excel** writes the `.xlsx`.
+the right panel. In selection mode drag the selection handles to resize, use
+arrow keys to nudge (Shift for 10 mm), `Ctrl+C`/`Ctrl+V` to copy and paste,
+and `F`/`G`/`S`/`L` to fit, toggle the grid, snapping or labels. Middle-drag
+(or space-drag) pans; the wheel zooms under the cursor. **Inventory** shows the
+BOM; **Export PDF** writes the vector schematic and inventory, and **Export
+Excel** writes the `.xlsx`.
 
 ### Build for release
 
@@ -135,7 +152,7 @@ unavailable, run it with `APPIMAGE_EXTRACT_AND_RUN=1` or install `fuse2`.
 | `samples/network-icons-misanthrop.vssx` | 126 generic network/IT symbols (Internet, VPN, access point, firewall, servers, clusters, SAN, clients, printer, UPS) |
 | `samples/README.md` | fixture provenance, third-party licence and regeneration instructions |
 
-The three RackCraft samples are hand-authored fixtures with the same XML
+The three RackCraft fixtures are hand-authored samples with the same XML
 structure as vendor Visio stencils (masters, geometry, connections, shape
 data). They are free to use under the project's licences and keep the
 application fully functional offline and the test suite deterministic. The two
@@ -157,7 +174,8 @@ apps/rackcraft        native binary, --sample flag
   `1 U = 44.45 mm`.
 - `io` parses OPC/ZIP + Visio XML with `roxmltree`, converts master geometry to
   `kurbo` paths, extracts normalized graphics, connection points and shape
-  data, imports legacy `.vss` through SVG/CFB, and writes XLSX/CSV/vector PDF.
+  data, imports legacy `.vss` through SVG/CFB, writes XLSX/CSV/vector PDF, and
+  owns the atomic project store, recent-files list and recovery journal.
 - `ui-egui` owns only presentation and interaction state. Stencil parsing is
   done by `io`, document mutations by `engine`.
 - See [`AGENTS.md`](AGENTS.md) for the full contribution and environment rules,

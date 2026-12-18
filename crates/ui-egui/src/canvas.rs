@@ -1,11 +1,12 @@
 //! Vector canvas rendering and view transform.
 
 use eframe::egui::{
-    self, Color32, CornerRadius, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2, pos2, vec2,
+    self, Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2, pos2,
+    vec2,
 };
 use rackcraft_engine::{
     Arrow, Canvas, Color, ConnectorEnd, ConnectorId, Document, DrawPath, Item, LineStyle,
-    PathCommand, Point, Rect as DocRect, Routing, SnapKind, SnapResult,
+    PathCommand, Point, Rect as DocRect, ResizeHandle, Routing, Size, SnapKind, SnapResult,
 };
 use rackcraft_io::Master;
 
@@ -120,10 +121,87 @@ impl View {
         );
     }
 
+    /// Zoom around the centre of `area`.
+    pub fn zoom_at_center(&mut self, area: Rect, factor: f32) {
+        self.zoom_around(area, area.center(), factor);
+    }
+
+    /// Reset the zoom to 100% while keeping the view centre stable.
+    pub fn reset_zoom(&mut self, area: Rect) {
+        let center = area.center();
+        let anchor = self.screen_to_doc(area.min, center);
+        self.zoom = 1.0;
+        self.pan = Vec2::new(
+            center.x - area.min.x - anchor.x as f32,
+            center.y - area.min.y - anchor.y as f32,
+        );
+        self.initialized = true;
+    }
+
     /// Zoom relative to the current zoom (percent readout).
     #[must_use]
     pub fn zoom_percent(&self) -> u32 {
         (self.zoom * 100.0).round().max(1.0) as u32
+    }
+}
+
+/// Screen rectangle of a placed item (or a resize preview).
+#[must_use]
+pub fn item_screen_rect(area: Rect, view: &View, position: Point, size: Size) -> Rect {
+    Rect::from_min_size(
+        view.doc_to_screen(area.min, position),
+        vec2(
+            size.width as f32 * view.zoom,
+            size.height as f32 * view.zoom,
+        ),
+    )
+}
+
+/// Screen positions of the eight resize handles around `bounds`.
+#[must_use]
+pub fn handle_positions(bounds: Rect) -> [(ResizeHandle, Pos2); 8] {
+    [
+        (ResizeHandle::TopLeft, bounds.left_top()),
+        (ResizeHandle::Top, bounds.center_top()),
+        (ResizeHandle::TopRight, bounds.right_top()),
+        (ResizeHandle::Right, bounds.right_center()),
+        (ResizeHandle::BottomRight, bounds.right_bottom()),
+        (ResizeHandle::Bottom, bounds.center_bottom()),
+        (ResizeHandle::BottomLeft, bounds.left_bottom()),
+        (ResizeHandle::Left, bounds.left_center()),
+    ]
+}
+
+/// Find the resize handle under `pointer`, if any.
+#[must_use]
+pub fn hit_test_handle(bounds: Rect, pointer: Pos2, radius: f32) -> Option<ResizeHandle> {
+    let radius = radius.max(1.0);
+    handle_positions(bounds)
+        .into_iter()
+        .filter_map(|(handle, position)| {
+            let distance = pointer.distance(position);
+            (distance <= radius).then_some((dispatch_distance(handle), distance, handle))
+        })
+        .min_by(|a, b| {
+            a.1.partial_cmp(&b.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.0.cmp(&b.0))
+        })
+        .map(|(_, _, handle)| handle)
+}
+
+fn dispatch_distance(handle: ResizeHandle) -> u8 {
+    if handle.is_corner() { 0 } else { 1 }
+}
+
+/// Cursor icon matching a resize handle's direction.
+#[must_use]
+pub const fn cursor_for_handle(handle: ResizeHandle) -> CursorIcon {
+    match handle {
+        ResizeHandle::TopLeft | ResizeHandle::BottomRight => CursorIcon::ResizeNwSe,
+        ResizeHandle::TopRight | ResizeHandle::BottomLeft => CursorIcon::ResizeNeSw,
+        ResizeHandle::Left | ResizeHandle::Right => CursorIcon::ResizeHorizontal,
+        ResizeHandle::Top | ResizeHandle::Bottom => CursorIcon::ResizeVertical,
     }
 }
 
@@ -179,15 +257,26 @@ pub fn paint_background(painter: &egui::Painter, area: Rect, view: &View, canvas
     }
 }
 
+/// Selection and display options for painting a document.
+#[derive(Debug, Clone, Copy)]
+pub struct PaintOptions {
+    /// Selected item id.
+    pub selected: Option<u64>,
+    /// Hovered item id.
+    pub hovered: Option<u64>,
+    /// Optional drag/resize preview `(id, position, size)`.
+    pub preview: Option<(u64, Point, Size)>,
+    /// Show labels for every item, not just selected/hovered/racks.
+    pub show_labels: bool,
+}
+
 /// Paint every item in painter order, including selection, ports and labels.
 pub fn paint_document(
     painter: &egui::Painter,
     area: Rect,
     view: &View,
     document: &Document,
-    selected: Option<u64>,
-    hovered: Option<u64>,
-    drag_preview: Option<(u64, Point)>,
+    options: PaintOptions,
 ) {
     if document.items.is_empty() {
         let center = area.center() + vec2(0.0, -18.0);
@@ -210,46 +299,61 @@ pub fn paint_document(
     let mut items: Vec<&Item> = document.items.iter().collect();
     items.sort_by_key(|item| (item.z_index, item.id));
     for item in items {
-        let position = drag_preview
-            .filter(|(id, _)| *id == item.id)
-            .map_or(item.position, |(_, position)| position);
+        let (position, size) = options
+            .preview
+            .filter(|(id, ..)| *id == item.id)
+            .map_or((item.position, item.size), |(_, position, size)| {
+                (position, size)
+            });
         paint_item(
             painter,
             area,
             view,
-            item,
-            position,
-            selected == Some(item.id),
-            hovered == Some(item.id),
+            &ItemPaint {
+                item,
+                position,
+                size,
+                selected: options.selected == Some(item.id),
+                hovered: options.hovered == Some(item.id),
+                show_labels: options.show_labels,
+            },
         );
     }
 }
 
-fn paint_item(
-    painter: &egui::Painter,
-    area: Rect,
-    view: &View,
-    item: &Item,
+struct ItemPaint<'a> {
+    item: &'a Item,
     position: Point,
+    size: Size,
     selected: bool,
     hovered: bool,
-) {
+    show_labels: bool,
+}
+
+fn paint_item(painter: &egui::Painter, area: Rect, view: &View, paint: &ItemPaint<'_>) {
+    let ItemPaint {
+        item,
+        position,
+        size,
+        selected,
+        hovered,
+        show_labels,
+    } = *paint;
     let origin = area.min;
-    let top_left = view.doc_to_screen(origin, position);
-    let size = vec2(
-        item.size.width as f32 * view.zoom,
-        item.size.height as f32 * view.zoom,
-    );
-    let bounds = Rect::from_min_size(top_left, size);
+    let bounds = item_screen_rect(area, view, position, size);
     if !bounds.expand(40.0).intersects(area) {
         return;
     }
 
-    paint_art(painter, origin, view, item, position, None);
+    paint_art(painter, origin, view, item, position, size, None);
 
     if selected || hovered {
         let colour = if selected {
-            theme::ACCENT
+            if item.locked {
+                theme::WARNING
+            } else {
+                theme::ACCENT
+            }
         } else {
             theme::BORDER_STRONG
         };
@@ -261,30 +365,39 @@ fn paint_item(
         );
     }
 
-    if selected {
-        for corner in [
-            bounds.left_top(),
-            bounds.right_top(),
-            bounds.left_bottom(),
-            bounds.right_bottom(),
-        ] {
-            let handle = Rect::from_center_size(corner, vec2(5.0, 5.0));
+    if selected && !item.locked {
+        for (handle, corner) in handle_positions(bounds) {
+            let handle_rect = Rect::from_center_size(
+                corner,
+                if handle.is_corner() {
+                    vec2(6.0, 6.0)
+                } else {
+                    vec2(5.0, 5.0)
+                },
+            );
             painter.rect(
-                handle,
+                handle_rect,
                 CornerRadius::same(1),
-                theme::ACCENT,
+                if handle.is_corner() {
+                    theme::ACCENT
+                } else {
+                    theme::ACCENT_LIGHT
+                },
                 Stroke::new(1.0, theme::PANEL),
                 StrokeKind::Inside,
             );
         }
+    }
+
+    if selected {
         // Connection points are the heart of the snapping workflow.
         if item.connection_points.len() <= 128 {
             for connection in &item.connection_points {
                 let point = view.doc_to_screen(
                     origin,
                     Point::new(
-                        position.x + connection.x * item.size.width,
-                        position.y + connection.y * item.size.height,
+                        position.x + connection.x * size.width,
+                        position.y + connection.y * size.height,
                     ),
                 );
                 if area.contains(point) {
@@ -299,11 +412,16 @@ fn paint_item(
         }
     }
 
-    if selected || hovered || item.is_rack() {
-        let label = if item.name.chars().count() > 34 {
-            format!("{}…", item.name.chars().take(33).collect::<String>())
+    if selected || hovered || item.is_rack() || show_labels {
+        let display_name = if item.locked && (selected || hovered) {
+            format!("{} · locked", item.name)
         } else {
             item.name.clone()
+        };
+        let label = if display_name.chars().count() > 34 {
+            format!("{}…", display_name.chars().take(33).collect::<String>())
+        } else {
+            display_name
         };
         let y = if item.is_rack() {
             bounds.top() + 7.0
@@ -316,7 +434,11 @@ fn paint_item(
             label,
             FontId::proportional(if item.is_rack() { 11.5 } else { 9.5 }),
             if selected {
-                theme::ACCENT_LIGHT
+                if item.locked {
+                    theme::WARNING
+                } else {
+                    theme::ACCENT_LIGHT
+                }
             } else {
                 theme::MUTED
             },
@@ -341,6 +463,7 @@ pub fn paint_ghost(painter: &egui::Painter, area: Rect, view: &View, item: &Item
         view,
         item,
         position,
+        item.size,
         Some((theme::ACCENT, 0.42)),
     );
     painter.rect_stroke(
@@ -689,7 +812,7 @@ pub fn paint_hud(painter: &egui::Painter, area: Rect, view: &View, document: &Do
         theme::MUTED,
     );
 
-    let hints = "V: select · C: connect · Wheel: zoom · Middle/space-drag: pan · Del: remove";
+    let hints = "V: select · C: connect · Drag handles to resize · Arrows nudge · Wheel zoom · Space-drag pan";
     painter.text(
         area.left_bottom() + vec2(14.0, -26.0),
         egui::Align2::LEFT_TOP,
@@ -767,6 +890,7 @@ fn paint_art(
     view: &View,
     item: &Item,
     position: Point,
+    size: Size,
     tint: Option<(Color32, f32)>,
 ) {
     for path in &item.graphics {
@@ -774,8 +898,8 @@ fn paint_art(
             view.doc_to_screen(
                 origin,
                 Point::new(
-                    position.x + point.x * item.size.width,
-                    position.y + point.y * item.size.height,
+                    position.x + point.x * size.width,
+                    position.y + point.y * size.height,
                 ),
             )
         });
@@ -966,6 +1090,44 @@ mod tests {
         assert!(rect.width() <= area().width());
         assert!(rect.height() <= area().height());
         assert!(view.initialized);
+    }
+
+    #[test]
+    fn zoom_controls_keep_center_stable() {
+        let mut view = View::default();
+        let anchor = area().center();
+        let before = view.screen_to_doc(area().min, anchor);
+        view.zoom_at_center(area(), 1.5);
+        let after = view.screen_to_doc(area().min, anchor);
+        assert!((before.x - after.x).abs() < 1e-4);
+        assert!((before.y - after.y).abs() < 1e-4);
+        assert!((view.zoom - View::default().zoom * 1.5).abs() < 1e-6);
+
+        view.reset_zoom(area());
+        assert_eq!(view.zoom, 1.0);
+        let centered = view.screen_to_doc(area().min, anchor);
+        assert!((centered.x - after.x).abs() < 1e-4);
+        assert!((centered.y - after.y).abs() < 1e-4);
+    }
+
+    #[test]
+    fn resize_handles_are_found_around_selection_bounds() {
+        let bounds = Rect::from_min_size(pos2(100.0, 80.0), vec2(200.0, 100.0));
+        let handles = handle_positions(bounds);
+        assert_eq!(handles.len(), 8);
+        assert_eq!(handles[0].0, ResizeHandle::TopLeft);
+        assert!(handles[0].1.distance(bounds.left_top()) < 1e-4);
+        assert_eq!(handles[4].0, ResizeHandle::BottomRight);
+
+        assert_eq!(
+            hit_test_handle(bounds, bounds.right_bottom() + vec2(2.0, -1.0), 10.0),
+            Some(ResizeHandle::BottomRight)
+        );
+        assert_eq!(
+            hit_test_handle(bounds, bounds.center_top(), 10.0),
+            Some(ResizeHandle::Top)
+        );
+        assert_eq!(hit_test_handle(bounds, bounds.center(), 10.0), None);
     }
 
     #[test]

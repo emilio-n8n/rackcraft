@@ -16,6 +16,7 @@ pub mod legacy_svg;
 pub mod library_store;
 pub mod model;
 pub mod pdf;
+pub mod project_store;
 pub mod vssx;
 
 use std::io::{Cursor, Read, Write};
@@ -26,12 +27,16 @@ pub use error::{IoError, Result};
 pub use legacy::{describe_legacy, find_executable, soffice_available, vss2xhtml_available};
 pub use library_store::{
     PersistedStencil, UserStencils, is_supported_stencil, load_user_stencils, persist_stencil,
-    remove_persisted_stencil, unique_library_name, user_library_dir,
+    remove_persisted_stencil, unique_library_name, user_data_dir, user_library_dir,
 };
 pub use model::{
     IconImage, Master, StencilFormat, StencilLibrary, detect_format, infer_category, infer_tags,
 };
 pub use pdf::{export_pdf, pdf_bytes};
+pub use project_store::{
+    MAX_RECENT_FILES, RecentFiles, RecoverySnapshot, clear_recovery, load_project, load_recovery,
+    save_project, unix_timestamp, write_bytes_atomic, write_recovery,
+};
 pub use vssx::load_vssx_bytes;
 
 /// Bundled stencils compiled into the binary so `--sample` works offline.

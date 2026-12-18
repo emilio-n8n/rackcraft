@@ -18,6 +18,13 @@ use crate::model::StencilLibrary;
 /// application data directory). Mainly useful for tests and portable setups.
 pub const LIBRARY_DIR_ENV: &str = "RACKCRAFT_LIBRARY_DIR";
 
+/// Environment variable overriding the per-user RackCraft data directory.
+///
+/// The directory stores the persistent stencil folder, recent files list and
+/// crash-recovery journal. Mainly useful for tests, portable installs and
+/// managed desktop deployments.
+pub const DATA_DIR_ENV: &str = "RACKCRAFT_DATA_DIR";
+
 /// File extensions accepted by the import dialog and library scanner.
 const STENCIL_EXTENSIONS: &[&str] = &["vssx", "vss", "zip"];
 
@@ -49,7 +56,20 @@ pub fn user_library_dir() -> Option<PathBuf> {
     {
         return Some(PathBuf::from(override_dir));
     }
-    app_data_dir().map(|dir| dir.join("stencils"))
+    user_data_dir().map(|dir| dir.join("stencils"))
+}
+
+/// Root per-user data directory for RackCraft.
+///
+/// Recent projects and the recovery journal live directly in this directory;
+/// imported stencils live in its `stencils` subdirectory. Override with
+/// `RACKCRAFT_DATA_DIR` for portable installs.
+#[must_use]
+pub fn user_data_dir() -> Option<PathBuf> {
+    if let Some(override_dir) = std::env::var_os(DATA_DIR_ENV).filter(|value| !value.is_empty()) {
+        return Some(PathBuf::from(override_dir));
+    }
+    app_data_dir()
 }
 
 fn app_data_dir() -> Option<PathBuf> {

@@ -2,16 +2,18 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Key, Modifiers, PointerButton, Pos2, Rect, RichText,
     Sense, Stroke, pos2, vec2,
 };
 use rackcraft_engine::{
-    CANVAS_GROW_MARGIN_MM, Connector, ConnectorEnd, ConnectorId, Document, DrawPath, History,
-    ItemId, Point, ProjectFields, Routing, SnapKind, SnapResult, SnapSettings, snap_item,
+    Connector, ConnectorEnd, ConnectorId, Document, DrawPath, History, Item, ItemId,
+    MIN_ITEM_SIZE_MM, Point, ProjectFields, Rect as DocRect, ResizeHandle, Routing, Size, SnapKind,
+    SnapResult, SnapSettings, snap_item,
 };
-use rackcraft_io::StencilLibrary;
+use rackcraft_io::{RecentFiles, RecoverySnapshot, StencilLibrary};
 
 use crate::browser::{self, BrowserState, StencilKey};
 use crate::{canvas, inspector, inventory, theme};
@@ -69,11 +71,29 @@ struct ItemDrag {
     moved: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ResizeDrag {
+    id: ItemId,
+    handle: ResizeHandle,
+    start_pointer: Pos2,
+    start_bounds: DocRect,
+    current_bounds: DocRect,
+}
+
+struct RecoveryPrompt {
+    document: Document,
+    project_path: Option<PathBuf>,
+    saved_at_unix: u64,
+}
+
+const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(10);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum PendingAction {
     New,
     Open,
+    OpenPath(PathBuf),
     Sample,
+    Quit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,10 +102,11 @@ enum ToolMode {
     Connector,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 enum UiAction {
     New,
     Open,
+    OpenRecent(PathBuf),
     Save,
     SaveAs,
     Import,
@@ -101,6 +122,15 @@ enum UiAction {
     Help,
     DeleteSelected,
     DuplicateSelected,
+    Copy,
+    Paste,
+    Nudge(f64, f64),
+    ToggleGrid,
+    ToggleSnap,
+    ToggleLabels,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
     Escape,
 }
 
@@ -119,6 +149,11 @@ pub struct RackCraftApp {
     hovered_connector: Option<ConnectorId>,
     pending_connection: Option<ConnectorEnd>,
     item_drag: Option<ItemDrag>,
+    resize_drag: Option<ResizeDrag>,
+    clipboard: Option<Item>,
+    paste_count: u32,
+    show_labels: bool,
+    snap_enabled: bool,
     form: Option<inspector::InspectorForm>,
     connector_form: Option<inspector::ConnectorForm>,
     project_path: Option<PathBuf>,
@@ -130,6 +165,12 @@ pub struct RackCraftApp {
     canvas_rect: Option<Rect>,
     drop_queue: Option<(StencilKey, Pos2)>,
     last_title: String,
+    config_dir: Option<PathBuf>,
+    recent: RecentFiles,
+    recovery_prompt: Option<RecoveryPrompt>,
+    last_autosave: Instant,
+    last_autosaved_revision: Option<u64>,
+    quit_confirmed: bool,
 }
 
 impl RackCraftApp {
@@ -140,6 +181,7 @@ impl RackCraftApp {
         let bundled = rackcraft_io::load_bundled_stencils();
         let mut startup_error = bundled.errors.first().cloned();
         let library_dir = rackcraft_io::user_library_dir();
+        let config_dir = rackcraft_io::user_data_dir();
         let mut libraries = bundled.libraries;
         let mut saved_count = 0;
         if let Some(dir) = &library_dir {
@@ -156,21 +198,53 @@ impl RackCraftApp {
                 });
             }
         }
+
+        let mut recent = config_dir
+            .as_deref()
+            .map(RecentFiles::load)
+            .unwrap_or_default();
+        let mut recent_changed = false;
+        let mut recovery_prompt = None;
+        if let Some(dir) = &config_dir {
+            match rackcraft_io::load_recovery(dir) {
+                Ok(Some(snapshot)) => match snapshot.document() {
+                    Ok(document) => {
+                        recovery_prompt = Some(RecoveryPrompt {
+                            document,
+                            project_path: snapshot.project_path,
+                            saved_at_unix: snapshot.saved_at_unix,
+                        });
+                    }
+                    Err(err) => {
+                        append_startup_error(
+                            &mut startup_error,
+                            format!("A recovery copy could not be restored:\n\n{err}"),
+                        );
+                    }
+                },
+                Ok(None) => {}
+                Err(err) => {
+                    append_startup_error(
+                        &mut startup_error,
+                        format!("A recovery copy could not be read:\n\n{err}"),
+                    );
+                }
+            }
+        }
+
         let mut project_path = None;
         let document = if let Some(path) = &options.open {
-            match std::fs::read_to_string(path)
-                .map_err(|err| err.to_string())
-                .and_then(|json| Document::from_json(&json).map_err(|err| err.to_string()))
-            {
+            match rackcraft_io::load_project(path) {
                 Ok(document) => {
                     project_path = Some(path.clone());
+                    recent_changed = recent.record(path);
                     document
                 }
                 Err(err) => {
-                    startup_error = Some(format!(
-                        "Could not open {} on startup:\n\n{err}",
-                        path.display()
-                    ));
+                    append_startup_error(
+                        &mut startup_error,
+                        format!("Could not open {} on startup:\n\n{err}", path.display()),
+                    );
                     Document::new("Untitled rack")
                 }
             }
@@ -179,6 +253,9 @@ impl RackCraftApp {
         } else {
             Document::new("Untitled rack")
         };
+        if recent_changed && let Some(dir) = &config_dir {
+            let _ = recent.save(dir);
+        }
         let master_count: usize = libraries.iter().map(|library| library.masters.len()).sum();
         let library_count = libraries.len();
         let status = if project_path.is_some() {
@@ -219,6 +296,11 @@ impl RackCraftApp {
             hovered_connector: None,
             pending_connection: None,
             item_drag: None,
+            resize_drag: None,
+            clipboard: None,
+            paste_count: 0,
+            show_labels: false,
+            snap_enabled: true,
             form: None,
             connector_form: None,
             project_path,
@@ -230,6 +312,12 @@ impl RackCraftApp {
             canvas_rect: None,
             drop_queue: None,
             last_title: String::new(),
+            config_dir,
+            recent,
+            recovery_prompt,
+            last_autosave: Instant::now(),
+            last_autosaved_revision: None,
+            quit_confirmed: false,
         }
     }
 
@@ -258,6 +346,7 @@ impl RackCraftApp {
         }
         self.tool_mode = mode;
         self.item_drag = None;
+        self.resize_drag = None;
         self.hovered_connector = None;
         if mode == ToolMode::Connector {
             self.browser.armed = None;
@@ -275,6 +364,7 @@ impl RackCraftApp {
         self.form = None;
         self.connector_form = None;
         self.item_drag = None;
+        self.resize_drag = None;
         self.tool_mode = ToolMode::Select;
         self.browser.armed = None;
         self.browser.dragging = None;
@@ -288,19 +378,23 @@ impl RackCraftApp {
             PendingAction::New => {
                 self.history.replace(Document::new("Untitled rack"));
                 self.project_path = None;
+                self.clear_recovery_file();
                 self.reset_session();
                 self.status = Status::info("New document");
             }
             PendingAction::Open => self.open_project(),
+            PendingAction::OpenPath(path) => self.open_project_path(&path),
             PendingAction::Sample => {
                 self.history.replace(rackcraft_engine::sample::document());
                 self.project_path = None;
+                self.clear_recovery_file();
                 self.reset_session();
                 self.status = Status::success(format!(
                     "Sample loaded · {} items · ready to edit",
                     self.history.document().items.len()
                 ));
             }
+            PendingAction::Quit => {}
         }
     }
 
@@ -316,6 +410,7 @@ impl RackCraftApp {
         match action {
             UiAction::New => self.request(PendingAction::New),
             UiAction::Open => self.request(PendingAction::Open),
+            UiAction::OpenRecent(path) => self.request(PendingAction::OpenPath(path)),
             UiAction::Save => {
                 self.save_project(false);
             }
@@ -352,6 +447,41 @@ impl RackCraftApp {
             }
             UiAction::DeleteSelected => self.delete_selected(),
             UiAction::DuplicateSelected => self.duplicate_selected(),
+            UiAction::Copy => self.copy_selected(),
+            UiAction::Paste => self.paste_clipboard(),
+            UiAction::Nudge(dx, dy) => self.nudge_selected(dx, dy),
+            UiAction::ToggleGrid => {
+                let mut shown = false;
+                self.history.apply(|doc| {
+                    doc.canvas.show_grid = !doc.canvas.show_grid;
+                    shown = doc.canvas.show_grid;
+                });
+                self.status = Status::info(if shown { "Grid shown" } else { "Grid hidden" });
+            }
+            UiAction::ToggleSnap => {
+                self.snap_enabled = !self.snap_enabled;
+                self.status = Status::info(if self.snap_enabled {
+                    "Magnetic snapping enabled"
+                } else {
+                    "Magnetic snapping disabled"
+                });
+            }
+            UiAction::ToggleLabels => {
+                self.show_labels = !self.show_labels;
+                self.status = Status::info(if self.show_labels {
+                    "All item labels shown"
+                } else {
+                    "Labels shown for selected items and racks"
+                });
+            }
+            UiAction::ZoomIn => self.zoom_canvas(1.25),
+            UiAction::ZoomOut => self.zoom_canvas(0.8),
+            UiAction::ZoomReset => {
+                if let Some(rect) = self.canvas_rect {
+                    self.view.reset_zoom(rect);
+                    self.status = Status::info("Zoom 100%");
+                }
+            }
             UiAction::Escape => {
                 if self.pending_connection.take().is_some() {
                     self.status = Status::info("Connector cancelled");
@@ -359,6 +489,8 @@ impl RackCraftApp {
                     self.browser.armed = None;
                     self.browser.dragging = None;
                     self.status = Status::info("Placement cancelled");
+                } else if self.resize_drag.take().is_some() {
+                    self.status = Status::info("Resize cancelled");
                 } else if self.item_drag.take().is_some() {
                     self.status = Status::info("Move cancelled");
                 } else if self.drop_queue.take().is_some() {
@@ -378,6 +510,7 @@ impl RackCraftApp {
         self.form = None;
         self.connector_form = None;
         self.item_drag = None;
+        self.resize_drag = None;
         self.pending_connection = None;
         if self
             .selection
@@ -390,6 +523,129 @@ impl RackCraftApp {
             .is_some_and(|id| self.history.document().connector(id).is_none())
         {
             self.selected_connector = None;
+        }
+    }
+
+    fn clear_recovery_file(&mut self) {
+        if let Some(dir) = &self.config_dir
+            && let Err(err) = rackcraft_io::clear_recovery(dir)
+        {
+            self.status = Status::error(format!("Could not clear recovery journal: {err}"));
+        }
+        self.recovery_prompt = None;
+        self.last_autosaved_revision = None;
+        self.last_autosave = Instant::now();
+    }
+
+    fn remember_recent(&mut self, path: &Path) {
+        if self.recent.record(path)
+            && let Some(dir) = &self.config_dir
+            && let Err(err) = self.recent.save(dir)
+        {
+            self.status = Status::error(format!("Could not update recent files: {err}"));
+        }
+    }
+
+    fn autosave(&mut self) {
+        if self.recovery_prompt.is_some() || !self.history.is_dirty() {
+            return;
+        }
+        let Some(dir) = self.config_dir.clone() else {
+            return;
+        };
+        let revision = self.history.revision();
+        if self.last_autosaved_revision == Some(revision) {
+            return;
+        }
+        if self.last_autosave.elapsed() < AUTOSAVE_INTERVAL {
+            return;
+        }
+        self.last_autosave = Instant::now();
+        let snapshot = match RecoverySnapshot::capture(
+            self.history.document(),
+            self.project_path.as_deref(),
+            rackcraft_io::unix_timestamp(),
+        ) {
+            Ok(snapshot) => snapshot,
+            Err(err) => {
+                self.status = Status::error(format!("Recovery autosave failed: {err}"));
+                return;
+            }
+        };
+        match rackcraft_io::write_recovery(&dir, &snapshot) {
+            Ok(()) => {
+                self.last_autosaved_revision = Some(revision);
+            }
+            Err(err) => {
+                self.status = Status::error(format!("Recovery autosave failed: {err}"));
+            }
+        }
+    }
+
+    fn zoom_canvas(&mut self, factor: f32) {
+        if let Some(rect) = self.canvas_rect {
+            self.view.zoom_at_center(rect, factor);
+            self.status = Status::info(format!("Zoom {}%", self.view.zoom_percent()));
+        }
+    }
+
+    fn copy_selected(&mut self) {
+        let Some(id) = self.selection else {
+            return;
+        };
+        let Some(item) = self.history.document().item(id).cloned() else {
+            return;
+        };
+        let name = item.name.clone();
+        self.clipboard = Some(item);
+        self.paste_count = 0;
+        self.status = Status::success(format!("Copied {name}"));
+    }
+
+    fn paste_clipboard(&mut self) {
+        let Some(source) = self.clipboard.clone() else {
+            self.status = Status::info("Clipboard is empty");
+            return;
+        };
+        let mut item = source;
+        let offset = 20.0 * f64::from(self.paste_count.saturating_add(1).min(20));
+        item.id = 0;
+        item.position = item.position.translated(offset, offset);
+        item.locked = false;
+        item.z_index = 0;
+        let name = item.name.clone();
+        let mut new_id = None;
+        self.history.apply(|doc| {
+            new_id = Some(doc.add_item(item));
+        });
+        if let Some(id) = new_id {
+            self.paste_count = self.paste_count.saturating_add(1).min(20);
+            self.select(Some(id));
+            self.status = Status::success(format!("Pasted {name}"));
+        }
+    }
+
+    fn nudge_selected(&mut self, dx: f64, dy: f64) {
+        let Some(id) = self.selection else {
+            return;
+        };
+        if self
+            .history
+            .document()
+            .item(id)
+            .is_some_and(|item| item.locked)
+        {
+            self.status = Status::info("Item is locked · unlock it in the inspector");
+            return;
+        }
+        let mut changed = false;
+        self.history.apply(|doc| {
+            changed = doc.move_item(id, dx, dy);
+        });
+        if changed {
+            self.form = None;
+            let step = dx.abs().max(dy.abs());
+            self.status = Status::info(format!("Nudged {step:.0} mm"));
         }
     }
 
@@ -411,22 +667,18 @@ impl RackCraftApp {
         let Some(path) = path else {
             return false;
         };
-        let json = match document.to_json_pretty() {
-            Ok(json) => json,
-            Err(err) => {
-                self.status = Status::error(format!("Could not serialize project: {err}"));
-                return false;
-            }
-        };
-        match std::fs::write(&path, json) {
+        match rackcraft_io::save_project(&path, &document) {
             Ok(()) => {
                 self.project_path = Some(path.clone());
                 self.history.mark_saved();
+                self.clear_recovery_file();
                 self.status = Status::success(format!("Saved {}", display_path(&path)));
+                self.remember_recent(&path);
                 true
             }
             Err(err) => {
-                self.status = Status::error(format!("Could not save project: {err}"));
+                self.status = Status::error("Could not save project");
+                self.error_dialog = Some(format!("Could not write {}:\n\n{err}", path.display()));
                 false
             }
         }
@@ -439,29 +691,36 @@ impl RackCraftApp {
         else {
             return;
         };
-        match std::fs::read_to_string(&path) {
-            Ok(json) => match Document::from_json(&json) {
-                Ok(document) => {
-                    let item_count = document.items.len();
-                    self.history.replace(document);
-                    self.project_path = Some(path.clone());
-                    self.reset_session();
-                    self.status = Status::success(format!(
-                        "Opened {} · {item_count} items",
-                        display_path(&path)
-                    ));
-                }
-                Err(err) => {
-                    self.status = Status::error("Invalid project file");
+        self.open_project_path(&path);
+    }
+
+    fn open_project_path(&mut self, path: &Path) {
+        match rackcraft_io::load_project(path) {
+            Ok(document) => {
+                let item_count = document.items.len();
+                self.history.replace(document);
+                self.project_path = Some(path.to_path_buf());
+                self.clear_recovery_file();
+                self.reset_session();
+                self.status = Status::success(format!(
+                    "Opened {} · {item_count} items",
+                    display_path(path)
+                ));
+                self.remember_recent(path);
+            }
+            Err(err) => {
+                self.status = Status::error("Could not open project");
+                self.error_dialog = Some(format!("Could not open {}:\n\n{err}", path.display()));
+                if !path.exists()
+                    && self.recent.remove(path)
+                    && let Some(dir) = &self.config_dir
+                    && let Err(save_err) = self.recent.save(dir)
+                {
                     self.error_dialog = Some(format!(
-                        "The file {} is not a valid RackCraft project.\n\n{err}",
+                        "Could not open {}.\n\n{err}\n\nCould not update recent files: {save_err}",
                         path.display()
                     ));
                 }
-            },
-            Err(err) => {
-                self.status = Status::error("Could not open project");
-                self.error_dialog = Some(format!("Could not read {}:\n\n{err}", path.display()));
             }
         }
     }
@@ -678,6 +937,15 @@ impl RackCraftApp {
         let Some(id) = self.selection else {
             return;
         };
+        if self
+            .history
+            .document()
+            .item(id)
+            .is_some_and(|item| item.locked)
+        {
+            self.status = Status::info("Item is locked · unlock it in the inspector");
+            return;
+        }
         let name = self
             .history
             .document()
@@ -710,8 +978,20 @@ impl RackCraftApp {
 
     fn apply_form(&mut self, form: inspector::InspectorForm) {
         let id = form.item_id;
-        self.history.apply(|doc| {
+        let changed = self.history.apply(|doc| {
+            let Some(item) = doc.item(id) else {
+                return;
+            };
+            let geometry_changed = !item.locked
+                && (form.x != item.position.x
+                    || form.y != item.position.y
+                    || form.width != item.size.width
+                    || form.height != item.size.height);
             if let Some(item) = doc.item_mut(id) {
+                let name = form.name.trim();
+                if !name.is_empty() {
+                    item.name = name.to_owned();
+                }
                 item.set_shape_value("Manufacturer", form.manufacturer.trim());
                 item.set_shape_value("Part Number", form.part_number.trim());
                 item.set_shape_value("Product Description", form.description.trim());
@@ -723,9 +1003,20 @@ impl RackCraftApp {
                     notes: form.notes.clone(),
                 };
             }
+            if geometry_changed {
+                doc.set_item_bounds(
+                    id,
+                    Point::new(form.x, form.y),
+                    Size::new(form.width, form.height),
+                );
+            }
         });
         self.form = None;
-        self.status = Status::success("Shape data applied");
+        self.status = if changed {
+            Status::success("Item updated")
+        } else {
+            Status::info("No changes to apply")
+        };
     }
 
     fn apply_connector_form(&mut self, form: inspector::ConnectorForm) {
@@ -831,14 +1122,14 @@ impl RackCraftApp {
     fn snap_settings(&self) -> SnapSettings {
         SnapSettings {
             threshold_mm: f64::from(14.0 / self.view.zoom.max(0.08)),
-            rack_units: true,
-            connection_points: true,
+            rack_units: self.snap_enabled,
+            connection_points: self.snap_enabled,
             grid_mm: None,
         }
     }
 
     fn handle_shortcuts(&mut self, ui: &egui::Ui) {
-        if ui.ctx().egui_wants_keyboard_input() {
+        if self.recovery_prompt.is_some() || ui.ctx().egui_wants_keyboard_input() {
             return;
         }
         let mut action = None;
@@ -859,16 +1150,53 @@ impl RackCraftApp {
                 action = Some(UiAction::New);
             } else if input.consume_key(Modifiers::COMMAND, Key::D) {
                 action = Some(UiAction::DuplicateSelected);
+            } else if input.consume_key(Modifiers::COMMAND, Key::C) {
+                action = Some(UiAction::Copy);
+            } else if input.consume_key(Modifiers::COMMAND, Key::V) {
+                action = Some(UiAction::Paste);
             } else if input.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::E) {
                 action = Some(UiAction::ExportExcel);
             } else if input.consume_key(Modifiers::COMMAND, Key::E) {
                 action = Some(UiAction::ExportPdf);
             } else if input.consume_key(Modifiers::COMMAND, Key::I) {
                 action = Some(UiAction::Import);
+            } else if input.consume_key(Modifiers::SHIFT, Key::ArrowLeft) {
+                action = Some(UiAction::Nudge(-10.0, 0.0));
+            } else if input.consume_key(Modifiers::SHIFT, Key::ArrowRight) {
+                action = Some(UiAction::Nudge(10.0, 0.0));
+            } else if input.consume_key(Modifiers::SHIFT, Key::ArrowUp) {
+                action = Some(UiAction::Nudge(0.0, -10.0));
+            } else if input.consume_key(Modifiers::SHIFT, Key::ArrowDown) {
+                action = Some(UiAction::Nudge(0.0, 10.0));
+            } else if input.consume_key(Modifiers::NONE, Key::ArrowLeft) {
+                action = Some(UiAction::Nudge(-1.0, 0.0));
+            } else if input.consume_key(Modifiers::NONE, Key::ArrowRight) {
+                action = Some(UiAction::Nudge(1.0, 0.0));
+            } else if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
+                action = Some(UiAction::Nudge(0.0, -1.0));
+            } else if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
+                action = Some(UiAction::Nudge(0.0, 1.0));
+            } else if input.consume_key(Modifiers::COMMAND, Key::Equals)
+                || input.consume_key(Modifiers::COMMAND, Key::Plus)
+                || input.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Plus)
+            {
+                action = Some(UiAction::ZoomIn);
+            } else if input.consume_key(Modifiers::COMMAND, Key::Minus) {
+                action = Some(UiAction::ZoomOut);
+            } else if input.consume_key(Modifiers::COMMAND, Key::Num0) {
+                action = Some(UiAction::ZoomReset);
             } else if input.consume_key(Modifiers::NONE, Key::V) {
                 action = Some(UiAction::ToolSelect);
             } else if input.consume_key(Modifiers::NONE, Key::C) {
                 action = Some(UiAction::ToolConnector);
+            } else if input.consume_key(Modifiers::NONE, Key::F) {
+                action = Some(UiAction::Fit);
+            } else if input.consume_key(Modifiers::NONE, Key::G) {
+                action = Some(UiAction::ToggleGrid);
+            } else if input.consume_key(Modifiers::NONE, Key::S) {
+                action = Some(UiAction::ToggleSnap);
+            } else if input.consume_key(Modifiers::NONE, Key::L) {
+                action = Some(UiAction::ToggleLabels);
             } else if input.consume_key(Modifiers::NONE, Key::Delete)
                 || input.consume_key(Modifiers::NONE, Key::Backspace)
             {
@@ -900,6 +1228,7 @@ impl RackCraftApp {
             .as_ref()
             .map(|path| display_path(path))
             .unwrap_or_else(|| "Not saved yet".to_owned());
+        let recent_paths: Vec<PathBuf> = self.recent.paths.clone();
 
         egui::Panel::top("top-bar")
             .frame(
@@ -1012,6 +1341,34 @@ impl RackCraftApp {
                     if toolbar_button(ui, "Open", "Open a RackCraft project (Ctrl+O)").clicked() {
                         action = Some(UiAction::Open);
                     }
+                    ui.menu_button(
+                        RichText::new("Recent").size(11.0).color(theme::TEXT),
+                        |ui| {
+                            ui.set_min_width(280.0);
+                            if recent_paths.is_empty() {
+                                ui.label(
+                                    RichText::new("No recent projects yet")
+                                        .size(10.5)
+                                        .color(theme::MUTED),
+                                );
+                            }
+                            for path in &recent_paths {
+                                let label = path
+                                    .file_name()
+                                    .and_then(std::ffi::OsStr::to_str)
+                                    .map_or_else(|| path.display().to_string(), str::to_owned);
+                                let response = ui
+                                    .button(RichText::new(label).size(11.0))
+                                    .on_hover_text(path.display().to_string());
+                                if response.clicked() {
+                                    action = Some(UiAction::OpenRecent(path.clone()));
+                                    ui.close();
+                                }
+                            }
+                        },
+                    )
+                    .response
+                    .on_hover_text("Open a recently used project");
                     if toolbar_button(ui, "Save", "Save the project (Ctrl+S)").clicked() {
                         action = Some(UiAction::Save);
                     }
@@ -1118,6 +1475,11 @@ impl RackCraftApp {
             Tone::Success => theme::SNAP,
             Tone::Error => theme::ERROR,
         };
+        let zoom_percent = self.view.zoom_percent();
+        let show_grid = self.history.document().canvas.show_grid;
+        let snap_enabled = self.snap_enabled;
+        let show_labels = self.show_labels;
+        let mut action = None;
         egui::Panel::bottom("status-bar")
             .frame(
                 egui::Frame::new()
@@ -1153,13 +1515,51 @@ impl RackCraftApp {
                         );
                         ui.separator();
                         ui.label(
-                            RichText::new(format!("Zoom {}%", self.view.zoom_percent()))
+                            RichText::new(format!("Zoom {zoom_percent}%"))
                                 .size(9.0)
                                 .color(theme::FAINT),
                         );
+                        if status_button(ui, "+", "Zoom in").clicked() {
+                            action = Some(UiAction::ZoomIn);
+                        }
+                        if status_button(ui, "100%", "Reset zoom to 100%").clicked() {
+                            action = Some(UiAction::ZoomReset);
+                        }
+                        if status_button(ui, "−", "Zoom out").clicked() {
+                            action = Some(UiAction::ZoomOut);
+                        }
+                        ui.separator();
+                        if status_toggle(
+                            ui,
+                            "Labels",
+                            show_labels,
+                            "Show labels for every item (L)",
+                        )
+                        .clicked()
+                        {
+                            action = Some(UiAction::ToggleLabels);
+                        }
+                        if status_toggle(
+                            ui,
+                            "Snap",
+                            snap_enabled,
+                            "Magnetic rack-unit and port snapping (S)",
+                        )
+                        .clicked()
+                        {
+                            action = Some(UiAction::ToggleSnap);
+                        }
+                        if status_toggle(ui, "Grid", show_grid, "Show engineering grid (G)")
+                            .clicked()
+                        {
+                            action = Some(UiAction::ToggleGrid);
+                        }
                     });
                 });
             });
+        if let Some(action) = action {
+            self.handle_ui_action(action);
+        }
     }
 
     fn inspector_panel(&mut self, ui: &mut egui::Ui) {
@@ -1201,9 +1601,12 @@ impl RackCraftApp {
         if let Some(action) = item_action {
             match action {
                 inspector::InspectorAction::None => {}
-                inspector::InspectorAction::Apply(form) => self.apply_form(form),
+                inspector::InspectorAction::Apply(form) => self.apply_form(*form),
                 inspector::InspectorAction::Delete => self.delete_selected(),
                 inspector::InspectorAction::Duplicate => self.duplicate_selected(),
+                inspector::InspectorAction::Lock(locked) => self.set_selected_locked(locked),
+                inspector::InspectorAction::BringToFront => self.reorder_selected(true),
+                inspector::InspectorAction::SendToBack => self.reorder_selected(false),
             }
         }
         if let Some(action) = connector_action {
@@ -1215,6 +1618,43 @@ impl RackCraftApp {
         }
     }
 
+    fn set_selected_locked(&mut self, locked: bool) {
+        let Some(id) = self.selection else {
+            return;
+        };
+        let changed = self.history.apply(|doc| {
+            doc.set_item_locked(id, locked);
+        });
+        if changed {
+            self.form = None;
+            self.status = Status::success(if locked {
+                "Item locked"
+            } else {
+                "Item unlocked"
+            });
+        }
+    }
+
+    fn reorder_selected(&mut self, front: bool) {
+        let Some(id) = self.selection else {
+            return;
+        };
+        let changed = self.history.apply(|doc| {
+            if front {
+                doc.bring_to_front(id);
+            } else {
+                doc.send_to_back(id);
+            }
+        });
+        if changed {
+            self.status = Status::success(if front {
+                "Item brought to front"
+            } else {
+                "Item sent to back"
+            });
+        }
+    }
+
     fn canvas_panel(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::BG).inner_margin(0))
@@ -1223,7 +1663,7 @@ impl RackCraftApp {
                     ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
                 self.canvas_rect = Some(rect);
                 {
-                    let bounds = self.history.document().content_bounds();
+                    let bounds = self.history.document().workspace_bounds();
                     if let Some(bounds) = bounds {
                         self.view.ensure_fit_bounds(rect, bounds, 48.0);
                     } else if !self.view.initialized {
@@ -1281,7 +1721,28 @@ impl RackCraftApp {
                     ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
                 }
 
-                // Begin moving an item.
+                // Resize handle under the pointer on the selected item.
+                let hovered_handle = if !panning
+                    && self.tool_mode == ToolMode::Select
+                    && self.browser.armed.is_none()
+                    && self.resize_drag.is_none()
+                    && self.item_drag.is_none()
+                {
+                    pointer_over.and_then(|pointer| {
+                        let id = self.selection?;
+                        let item = self.history.document().item(id)?;
+                        if item.locked {
+                            return None;
+                        }
+                        let bounds =
+                            canvas::item_screen_rect(rect, &self.view, item.position, item.size);
+                        canvas::hit_test_handle(bounds, pointer, 10.0)
+                    })
+                } else {
+                    None
+                };
+
+                // Begin resizing with a selection handle, or moving an item.
                 if response.drag_started_by(PointerButton::Primary)
                     && !panning
                     && self.tool_mode == ToolMode::Select
@@ -1289,21 +1750,75 @@ impl RackCraftApp {
                     && let Some(pointer) = response.interact_pointer_pos()
                 {
                     let doc_point = self.view.screen_to_doc(rect.min, pointer);
-                    let hit = self
-                        .history
-                        .document()
-                        .hit_test(doc_point, true)
-                        .map(|item| (item.id, item.position));
-                    if let Some((id, start_position)) = hit {
-                        self.select(Some(id));
-                        self.item_drag = Some(ItemDrag {
+                    let handle_hit = self.selection.and_then(|id| {
+                        let item = self.history.document().item(id)?;
+                        if item.locked {
+                            return None;
+                        }
+                        let screen_bounds =
+                            canvas::item_screen_rect(rect, &self.view, item.position, item.size);
+                        canvas::hit_test_handle(screen_bounds, pointer, 10.0)
+                            .map(|handle| (id, handle, item.bounds()))
+                    });
+                    if let Some((id, handle, start_bounds)) = handle_hit {
+                        self.item_drag = None;
+                        self.resize_drag = Some(ResizeDrag {
                             id,
+                            handle,
                             start_pointer: pointer,
-                            start_position,
-                            current: start_position,
-                            snap: None,
-                            moved: false,
+                            start_bounds,
+                            current_bounds: start_bounds,
                         });
+                    } else {
+                        let hit = self
+                            .history
+                            .document()
+                            .hit_test(doc_point, true)
+                            .or_else(|| self.history.document().hit_test(doc_point, false))
+                            .map(|item| (item.id, item.position, item.locked));
+                        if let Some((id, start_position, locked)) = hit {
+                            self.select(Some(id));
+                            self.resize_drag = None;
+                            if locked {
+                                self.status =
+                                    Status::info("Item is locked · unlock it in the inspector");
+                            } else {
+                                self.item_drag = Some(ItemDrag {
+                                    id,
+                                    start_pointer: pointer,
+                                    start_position,
+                                    current: start_position,
+                                    snap: None,
+                                    moved: false,
+                                });
+                            }
+                        }
+                    }
+                }
+
+                // Update resize preview.
+                let resize_info = self
+                    .resize_drag
+                    .as_ref()
+                    .map(|drag| (drag.handle, drag.start_pointer, drag.start_bounds));
+                if let Some((handle, start_pointer, start_bounds)) = resize_info
+                    && let Some(pointer) = response
+                        .interact_pointer_pos()
+                        .or_else(|| ui.ctx().pointer_latest_pos())
+                {
+                    let delta = (pointer - start_pointer).length();
+                    if delta > 2.0 {
+                        let doc_point = self.view.screen_to_doc(rect.min, pointer);
+                        let keep_aspect = ui.input(|input| input.modifiers.shift);
+                        let bounds = handle.resize_rect(
+                            start_bounds,
+                            doc_point,
+                            MIN_ITEM_SIZE_MM,
+                            keep_aspect,
+                        );
+                        if let Some(drag) = &mut self.resize_drag {
+                            drag.current_bounds = bounds;
+                        }
                     }
                 }
 
@@ -1341,6 +1856,7 @@ impl RackCraftApp {
                 if response.clicked_by(PointerButton::Primary)
                     && !panning
                     && self.item_drag.is_none()
+                    && self.resize_drag.is_none()
                     && self.browser.armed.is_none()
                     && self.tool_mode == ToolMode::Select
                     && let Some(point) = pointer_doc
@@ -1349,6 +1865,7 @@ impl RackCraftApp {
                         .history
                         .document()
                         .hit_test(point, true)
+                        .or_else(|| self.history.document().hit_test(point, false))
                         .map(|item| item.id);
                     if let Some(id) = hit {
                         self.select(Some(id));
@@ -1366,12 +1883,13 @@ impl RackCraftApp {
                 }
 
                 // Hover items and connectors (selection tool only).
-                if self.item_drag.is_none() {
+                if self.item_drag.is_none() && self.resize_drag.is_none() {
                     if self.tool_mode == ToolMode::Select {
                         let hovered_item = pointer_doc.and_then(|point| {
                             self.history
                                 .document()
                                 .hit_test(point, true)
+                                .or_else(|| self.history.document().hit_test(point, false))
                                 .map(|item| item.id)
                         });
                         self.hovered = hovered_item;
@@ -1461,15 +1979,34 @@ impl RackCraftApp {
                 let document = self.history.document();
                 let painter = ui.painter_at(rect);
                 canvas::paint_background(&painter, rect, &self.view, &document.canvas);
-                let drag_preview = self.item_drag.as_ref().map(|drag| (drag.id, drag.current));
+                let preview = self
+                    .resize_drag
+                    .as_ref()
+                    .map(|drag| {
+                        (
+                            drag.id,
+                            Point::new(drag.current_bounds.x, drag.current_bounds.y),
+                            Size::new(drag.current_bounds.width, drag.current_bounds.height),
+                        )
+                    })
+                    .or_else(|| {
+                        self.item_drag.as_ref().and_then(|drag| {
+                            document
+                                .item(drag.id)
+                                .map(|item| (drag.id, drag.current, item.size))
+                        })
+                    });
                 canvas::paint_document(
                     &painter,
                     rect,
                     &self.view,
                     document,
-                    self.selection,
-                    self.hovered,
-                    drag_preview,
+                    canvas::PaintOptions {
+                        selected: self.selection,
+                        hovered: self.hovered,
+                        preview,
+                        show_labels: self.show_labels,
+                    },
                 );
                 canvas::paint_connectors(
                     &painter,
@@ -1523,14 +2060,56 @@ impl RackCraftApp {
                 }
                 canvas::paint_hud(&painter, rect, &self.view, document);
 
-                if (self.browser.armed.is_some() || connector_mode)
+                // Cursor feedback.
+                let resize_cursor = self
+                    .resize_drag
+                    .as_ref()
+                    .map(|drag| drag.handle)
+                    .or(hovered_handle);
+                if let Some(handle) = resize_cursor
+                    && (self.resize_drag.is_some() || pointer_over.is_some())
+                    && !panning
+                {
+                    ui.ctx().set_cursor_icon(canvas::cursor_for_handle(handle));
+                } else if self.item_drag.is_some() {
+                    ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                } else if (self.browser.armed.is_some() || connector_mode)
                     && pointer_over.is_some()
                     && !panning
                 {
                     ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+                } else if self.tool_mode == ToolMode::Select
+                    && pointer_over.is_some()
+                    && !panning
+                    && self
+                        .hovered
+                        .and_then(|id| self.history.document().item(id))
+                        .is_some_and(|item| !item.locked)
+                {
+                    ui.ctx().set_cursor_icon(CursorIcon::Move);
                 }
-                if self.item_drag.is_some() {
-                    ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+
+                // Commit a finished resize.
+                if response.drag_stopped_by(PointerButton::Primary)
+                    && let Some(drag) = self.resize_drag.take()
+                    && drag.current_bounds != drag.start_bounds
+                {
+                    let id = drag.id;
+                    let bounds = drag.current_bounds;
+                    let changed = self.history.apply(|doc| {
+                        doc.set_item_bounds(
+                            id,
+                            Point::new(bounds.x, bounds.y),
+                            Size::new(bounds.width, bounds.height),
+                        );
+                    });
+                    if changed {
+                        self.form = None;
+                        self.status = Status::success(format!(
+                            "Resized to {:.1} × {:.1} mm",
+                            bounds.width, bounds.height
+                        ));
+                    }
                 }
 
                 // Commit a finished item drag.
@@ -1540,16 +2119,15 @@ impl RackCraftApp {
                 {
                     let id = drag.id;
                     let position = drag.current;
-                    self.history.apply(|doc| {
-                        let bounds = doc.item_mut(id).map(|item| {
-                            item.position = position;
-                            item.bounds()
-                        });
-                        if let Some(bounds) = bounds {
-                            doc.canvas.grow_to_include(bounds, CANVAS_GROW_MARGIN_MM);
+                    let changed = self.history.apply(|doc| {
+                        if let Some(size) = doc.item(id).map(|item| item.size) {
+                            doc.set_item_bounds(id, position, size);
                         }
                     });
-                    self.status = Status::success("Item moved");
+                    if changed {
+                        self.form = None;
+                        self.status = Status::success("Item moved");
+                    }
                 }
 
                 // Place an armed stencil on click.
@@ -1575,6 +2153,86 @@ impl RackCraftApp {
     }
 
     fn windows(&mut self, ctx: &egui::Context) {
+        if self.recovery_prompt.is_some() {
+            let mut decision = 0_u8;
+            if let Some(prompt) = &self.recovery_prompt {
+                let age =
+                    format_age(rackcraft_io::unix_timestamp().saturating_sub(prompt.saved_at_unix));
+                let source = prompt.project_path.as_ref().map_or_else(
+                    || "an unsaved document".to_owned(),
+                    |path| path.display().to_string(),
+                );
+                egui::Modal::new(egui::Id::unique("recover-unsaved-work")).show(ctx, |ui| {
+                        ui.set_width(430.0);
+                        ui.label(
+                            RichText::new("Recover unsaved work")
+                                .size(14.0)
+                                .strong()
+                                .color(theme::TEXT),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new("A recovery copy of unsaved work was found.")
+                                .size(12.0)
+                                .color(theme::TEXT),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "Autosaved {age} from {source} ({} items). Restore it to continue editing, or discard it.",
+                                prompt.document.items.len()
+                            ))
+                            .size(10.5)
+                            .color(theme::MUTED),
+                        );
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("Restore recovered work")
+                                            .color(Color32::WHITE),
+                                    )
+                                    .fill(theme::ACCENT),
+                                )
+                                .clicked()
+                            {
+                                decision = 1;
+                            }
+                            if ui.button("Discard recovery").clicked() {
+                                decision = 2;
+                            }
+                        });
+                    });
+            }
+            match decision {
+                1 => {
+                    if let Some(prompt) = self.recovery_prompt.take() {
+                        self.history.replace(prompt.document);
+                        self.history.mark_unsaved();
+                        self.project_path = prompt.project_path;
+                        self.reset_session();
+                        self.status = Status::success("Recovered unsaved work");
+                        self.last_autosave = Instant::now();
+                        self.last_autosaved_revision = Some(self.history.revision());
+                    }
+                }
+                2 => {
+                    self.recovery_prompt = None;
+                    if let Some(dir) = &self.config_dir
+                        && let Err(err) = rackcraft_io::clear_recovery(dir)
+                    {
+                        self.status = Status::error(format!("Could not discard recovery: {err}"));
+                    } else {
+                        self.status = Status::info("Recovery copy discarded");
+                    }
+                    self.last_autosave = Instant::now();
+                    self.last_autosaved_revision = None;
+                }
+                _ => {}
+            }
+        }
+
         if self.show_inventory {
             let document = self.history.document();
             let bom = document.bom();
@@ -1588,6 +2246,7 @@ impl RackCraftApp {
 
         if self.show_help {
             let library_dir = self.library_dir.clone();
+            let config_dir = self.config_dir.clone();
             let mut open = true;
             egui::Window::new("RackCraft help")
                 .open(&mut open)
@@ -1617,12 +2276,16 @@ impl RackCraftApp {
                                 ("Ctrl+N / Ctrl+O", "New / open project"),
                                 ("Ctrl+S / Ctrl+Shift+S", "Save / save as"),
                                 ("V / C", "Select tool / connector tool"),
+                                ("Ctrl+C / Ctrl+V", "Copy / paste the selected item"),
+                                ("Ctrl+D / Del", "Duplicate / delete"),
+                                ("Arrow keys / Shift+Arrows", "Nudge 1 mm / 10 mm"),
+                                ("Drag handles / Shift", "Resize item / keep aspect ratio"),
+                                ("F / G / S / L", "Fit / grid / snapping / labels"),
                                 ("Ctrl+I", "Import a .vssx or .vss stencil"),
                                 ("Ctrl+E", "Export the schematic + inventory to PDF"),
                                 ("Ctrl+Shift+E", "Export inventory to Excel"),
                                 ("Ctrl+Z / Ctrl+Shift+Z", "Undo / redo"),
-                                ("Ctrl+D / Del", "Duplicate / delete"),
-                                ("Wheel", "Zoom under the cursor"),
+                                ("Wheel / Ctrl+- / Ctrl++", "Zoom under cursor / zoom controls"),
                                 ("Middle-drag / Space+drag", "Pan the canvas"),
                                 ("F1", "This help"),
                             ] {
@@ -1644,6 +2307,22 @@ impl RackCraftApp {
                         ui.label(
                             RichText::new(format!("User stencil folder: {}", dir.display()))
                                 .size(9.5)
+                                .color(theme::FAINT),
+                        );
+                    }
+                    ui.add_space(8.0);
+                    theme::section_label(ui, "Documents");
+                    ui.label(
+                        RichText::new(
+                            "Projects are saved atomically as .json (temporary file, flush, rename) and the last ten appear under Recent. Unsaved work is autosaved to a crash-recovery journal in your user data folder; on the next launch RackCraft offers to restore it. Closing the window with unsaved changes asks to save, discard or cancel.",
+                        )
+                        .size(10.5)
+                        .color(theme::MUTED),
+                    );
+                    if let Some(dir) = &config_dir {
+                        ui.label(
+                            RichText::new(format!("User data folder: {}", dir.display()))
+                                .size(9.0)
                                 .color(theme::FAINT),
                         );
                     }
@@ -1673,7 +2352,8 @@ impl RackCraftApp {
             }
         }
 
-        if let Some(pending) = self.confirm {
+        if let Some(pending) = self.confirm.clone() {
+            let is_quit = pending == PendingAction::Quit;
             let mut decision = 0_u8;
             let mut open = true;
             egui::Window::new("Unsaved changes")
@@ -1688,9 +2368,13 @@ impl RackCraftApp {
                             .color(theme::TEXT),
                     );
                     ui.label(
-                        RichText::new("Save before continuing, discard the changes, or cancel.")
-                            .size(10.5)
-                            .color(theme::MUTED),
+                        RichText::new(if is_quit {
+                            "Save before closing, discard the changes, or cancel."
+                        } else {
+                            "Save before continuing, discard the changes, or cancel."
+                        })
+                        .size(10.5)
+                        .color(theme::MUTED),
                     );
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
@@ -1715,12 +2399,23 @@ impl RackCraftApp {
                 1 => {
                     if self.save_project(false) {
                         self.confirm = None;
-                        self.perform(pending);
+                        if is_quit {
+                            self.quit_confirmed = true;
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        } else {
+                            self.perform(pending);
+                        }
                     }
                 }
                 2 => {
                     self.confirm = None;
-                    self.perform(pending);
+                    if is_quit {
+                        self.clear_recovery_file();
+                        self.quit_confirmed = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    } else {
+                        self.perform(pending);
+                    }
                 }
                 3 => self.confirm = None,
                 _ => {
@@ -1748,6 +2443,14 @@ impl RackCraftApp {
 
 impl eframe::App for RackCraftApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let close_requested = ui.ctx().input(|input| input.viewport().close_requested());
+        if close_requested && !self.quit_confirmed && self.history.is_dirty() {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if self.confirm.is_none() {
+                self.confirm = Some(PendingAction::Quit);
+            }
+        }
         self.handle_shortcuts(ui);
 
         let top_action = self.top_bar(ui);
@@ -1804,8 +2507,33 @@ impl eframe::App for RackCraftApp {
         }
         self.canvas_panel(ui);
         self.windows(ui.ctx());
+        self.autosave();
         self.update_title(ui.ctx());
     }
+}
+
+fn status_button(ui: &mut egui::Ui, label: &str, hover: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(RichText::new(label).size(9.5).color(theme::MUTED))
+            .fill(theme::PANEL)
+            .corner_radius(CornerRadius::same(4))
+            .min_size(vec2(22.0, 18.0)),
+    )
+    .on_hover_text(hover)
+}
+
+fn status_toggle(ui: &mut egui::Ui, label: &str, active: bool, hover: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(RichText::new(label).size(9.5).color(if active {
+            Color32::WHITE
+        } else {
+            theme::MUTED
+        }))
+        .fill(if active { theme::ACCENT } else { theme::PANEL })
+        .corner_radius(CornerRadius::same(4))
+        .min_size(vec2(0.0, 18.0)),
+    )
+    .on_hover_text(hover)
 }
 
 fn toolbar_button(ui: &mut egui::Ui, label: &str, hover: &str) -> egui::Response {
@@ -1869,6 +2597,30 @@ fn paint_logo(ui: &mut egui::Ui) {
         ],
         Stroke::new(1.5, Color32::WHITE),
     );
+}
+
+fn format_age(seconds: u64) -> String {
+    if seconds < 60 {
+        "just now".to_owned()
+    } else if seconds < 3_600 {
+        format!("{} min ago", seconds / 60)
+    } else if seconds < 86_400 {
+        format!("{} h ago", seconds / 3_600)
+    } else {
+        let days = seconds / 86_400;
+        if days == 1 {
+            "1 day ago".to_owned()
+        } else {
+            format!("{days} days ago")
+        }
+    }
+}
+
+fn append_startup_error(existing: &mut Option<String>, message: String) {
+    *existing = Some(match existing.take() {
+        Some(current) => format!("{current}\n\n{message}"),
+        None => message,
+    });
 }
 
 fn truncate(text: &str, max: usize) -> String {
@@ -1968,6 +2720,17 @@ mod tests {
             "unexpected name {}",
             loaded.name
         );
+    }
+
+    #[test]
+    fn recovery_age_is_human_readable() {
+        assert_eq!(format_age(0), "just now");
+        assert_eq!(format_age(59), "just now");
+        assert_eq!(format_age(60), "1 min ago");
+        assert_eq!(format_age(3_599), "59 min ago");
+        assert_eq!(format_age(3_600), "1 h ago");
+        assert_eq!(format_age(86_400), "1 day ago");
+        assert_eq!(format_age(2 * 86_400 + 5), "2 days ago");
     }
 
     #[test]

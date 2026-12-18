@@ -52,7 +52,11 @@ engine  <-  io  <-  ui-egui  <-  apps/rackcraft
 
 `engine` must not depend on UI, zip, XML, egui or the filesystem. `io` may use
 `engine`, `zip`, `roxmltree`, `kurbo`, `cfb`, `rust_xlsxwriter`, `csv`, but no
-UI crate. The UI never parses `.vssx` itself.
+UI crate. The UI never parses `.vssx` itself. User paths (stencil library,
+recent files, crash-recovery journal, atomic project saves) live in `io`
+(`library_store`, `project_store`), never in `engine`. The per-user data
+directory is `RackCraft` in the platform data folder; tests override paths
+explicitly and users can set `RACKCRAFT_DATA_DIR` or `RACKCRAFT_LIBRARY_DIR`.
 
 ## Core model
 
@@ -77,7 +81,12 @@ UI crate. The UI never parses `.vssx` itself.
   and Product Description are the BOM identity; project fields are Installed
   Date, Warranty Exp, Location, Building and Notes.
 - Undo/redo uses bounded document snapshots (`History`), not fragile inverse
-  commands. Every mutating user action records one snapshot.
+  commands. Every mutating user action records one snapshot; `History::revision`
+  lets the UI autosave only changed documents.
+- Editing primitives (`ResizeHandle`, `Document::move_item`/`set_item_bounds`,
+  lock and z-order helpers) live in `engine` and keep connection points
+  normalized so attached connectors follow resized/moved equipment. Document
+  schema remains version 2 for the 0.3.0 feature set.
 - BOM grouping key: `(manufacturer, part_number, product_description)`.
   Quantities count placed items only.
 

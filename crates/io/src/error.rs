@@ -60,6 +60,12 @@ pub enum IoError {
     /// Document JSON passed to the exporter is invalid.
     #[error("invalid document JSON: {0}")]
     Json(#[from] serde_json::Error),
+    /// The document engine rejected a project file.
+    #[error("invalid RackCraft project: {0}")]
+    Engine(#[from] rackcraft_engine::EngineError),
+    /// The recovery journal was written by a newer RackCraft build.
+    #[error("unsupported recovery journal version {0}")]
+    UnsupportedRecovery(u32),
 }
 
 impl IoError {
