@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.2.4 — 2026-12-15
+
+- **Bundled network stencils:** added two public-domain generic network packs
+  from `bhdicaire/visioStencils` — *Network 2D Flat* (14 masters: L2/L3 switch,
+  router, firewall, firewall/NAT, load balancer, VPN concentrator, cloud,
+  servers, fabric) and *Misanthrop Network Shapes* (126 masters: Internet, VPN,
+  access point, routers, firewall, servers, clusters, SAN, clients, printer,
+  UPS, database).
+- **Persistent user library:** imported `.vssx`, `.vss` and `.zip` libraries
+  are copied into the per-user stencil folder (`RackCraft/stencils`, or
+  `RACKCRAFT_LIBRARY_DIR`) and reloaded automatically on the next launch.
+  Re-importing the same file reuses the saved copy; imported libraries can be
+  removed from the browser.
+- **Default glue anchors:** Visio masters without `Connection` rows receive
+  four edge connection points (top/right/bottom/left) so imported network icons
+  can be wired with the connector tool.
+- **Docs:** sample provenance, Unlicense attribution and AppImage third-party
+  notices updated.
+
 ## 0.2.3 — 2026-11-30
 
 - **Infinite workspace:** the central canvas is now an endless grid instead of
