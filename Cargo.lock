@@ -2711,6 +2711,7 @@ dependencies = [
  "rackcraft-engine",
  "rackcraft-io",
  "rfd",
+ "tempfile",
 ]
 
 [[package]]

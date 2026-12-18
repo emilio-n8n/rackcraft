@@ -108,6 +108,7 @@ enum UiAction {
 pub struct RackCraftApp {
     history: History,
     libraries: Vec<StencilLibrary>,
+    library_dir: Option<PathBuf>,
     browser: BrowserState,
     emf_cache: HashMap<StencilKey, Vec<DrawPath>>,
     view: canvas::View,
@@ -138,6 +139,23 @@ impl RackCraftApp {
         theme::apply(&cc.egui_ctx);
         let bundled = rackcraft_io::load_bundled_stencils();
         let mut startup_error = bundled.errors.first().cloned();
+        let library_dir = rackcraft_io::user_library_dir();
+        let mut libraries = bundled.libraries;
+        let mut saved_count = 0;
+        if let Some(dir) = &library_dir {
+            let (count, errors) = merge_saved_libraries(&mut libraries, dir);
+            saved_count = count;
+            if !errors.is_empty() {
+                let message = format!(
+                    "Some saved stencil libraries could not be loaded:\n\n{}",
+                    errors.join("\n\n")
+                );
+                startup_error = Some(match startup_error {
+                    Some(existing) => format!("{existing}\n\n{message}"),
+                    None => message,
+                });
+            }
+        }
         let mut project_path = None;
         let document = if let Some(path) = &options.open {
             match std::fs::read_to_string(path)
@@ -161,11 +179,8 @@ impl RackCraftApp {
         } else {
             Document::new("Untitled rack")
         };
-        let master_count: usize = bundled
-            .libraries
-            .iter()
-            .map(|library| library.masters.len())
-            .sum();
+        let master_count: usize = libraries.iter().map(|library| library.masters.len()).sum();
+        let library_count = libraries.len();
         let status = if project_path.is_some() {
             Status::success(format!(
                 "Opened {} · {} items",
@@ -180,16 +195,20 @@ impl RackCraftApp {
                 document.items.len(),
                 master_count
             ))
+        } else if saved_count > 0 {
+            Status::info(format!(
+                "Ready · {master_count} stencils in {library_count} libraries ({saved_count} saved)"
+            ))
         } else {
             Status::info(format!(
-                "Ready · {master_count} stencils in {} bundled libraries",
-                bundled.libraries.len()
+                "Ready · {master_count} stencils in {library_count} libraries"
             ))
         };
         let error_dialog = startup_error;
         Self {
             history: History::new(document),
-            libraries: bundled.libraries,
+            libraries,
+            library_dir,
             browser: BrowserState::default(),
             emf_cache: HashMap::new(),
             view: canvas::View::default(),
@@ -456,43 +475,114 @@ impl RackCraftApp {
         };
         match rackcraft_io::load_stencil_file(&path) {
             Ok(mut library) => {
-                let base_name = library.name.clone();
-                let mut unique = base_name.clone();
-                let mut suffix = 2;
-                while self
-                    .libraries
-                    .iter()
-                    .any(|existing| existing.name.eq_ignore_ascii_case(&unique))
-                {
-                    unique = format!("{base_name} ({suffix})");
-                    suffix += 1;
+                let mut notices = library.warnings.clone();
+                let mut saved = false;
+                if let Some(dir) = &self.library_dir {
+                    match rackcraft_io::persist_stencil(&path, dir) {
+                        Ok(persisted) => {
+                            let stored_source = persisted.path.display().to_string();
+                            if self.libraries.iter().any(|existing| {
+                                existing.source.as_deref() == Some(stored_source.as_str())
+                            }) {
+                                self.status = Status::info(format!(
+                                    "{} is already in your stencil library",
+                                    library.name
+                                ));
+                                return;
+                            }
+                            library.source = Some(stored_source);
+                            if let Some(stem) = persisted
+                                .path
+                                .file_stem()
+                                .and_then(std::ffi::OsStr::to_str)
+                                .filter(|stem| !stem.is_empty())
+                            {
+                                library.name = stem.to_owned();
+                            }
+                            saved = true;
+                        }
+                        Err(err) => notices.push(format!(
+                            "The stencil works for this session but could not be saved to your library folder:\n{err}"
+                        )),
+                    }
+                } else {
+                    notices.push(
+                        "The stencil works for this session but no user library folder is available to save it."
+                            .to_owned(),
+                    );
                 }
+                let base_name = library.name.clone();
+                let unique = rackcraft_io::unique_library_name(&self.libraries, &base_name);
                 library.name = unique.clone();
                 let master_count = library.masters.len();
-                let warnings = library.warnings.clone();
                 self.libraries.push(library);
                 self.browser.clear_textures();
                 self.emf_cache.clear();
                 self.browser.armed = None;
                 self.browser.search.clear();
-                self.status = if warnings.is_empty() {
-                    Status::success(format!("Imported {unique} · {master_count} masters"))
+                self.status = if saved && notices.is_empty() {
+                    Status::success(format!(
+                        "Imported {unique} · {master_count} masters · saved to your library"
+                    ))
                 } else {
                     Status::info(format!(
-                        "Imported {unique} · {master_count} masters ({} notices)",
-                        warnings.len()
+                        "Imported {unique} · {master_count} masters{}",
+                        if saved {
+                            " (with notices)"
+                        } else {
+                            " · not saved"
+                        }
                     ))
                 };
-                if !warnings.is_empty() {
+                if !notices.is_empty() {
                     self.error_dialog = Some(format!(
                         "Imported {unique} with the following notices:\n\n{}",
-                        warnings.join("\n\n")
+                        notices.join("\n\n")
                     ));
                 }
             }
             Err(err) => {
                 self.status = Status::error("Stencil import failed");
                 self.error_dialog = Some(format!("Could not import {}.\n\n{err}", path.display()));
+            }
+        }
+    }
+
+    fn remove_library(&mut self, index: usize) {
+        let Some(dir) = self.library_dir.clone() else {
+            return;
+        };
+        let Some(source) = self
+            .libraries
+            .get(index)
+            .and_then(|library| library.source.clone())
+        else {
+            return;
+        };
+        let path = PathBuf::from(source);
+        match rackcraft_io::remove_persisted_stencil(&path, &dir) {
+            Ok(true) => {
+                let removed = self.libraries.remove(index);
+                self.browser.clear_textures();
+                self.emf_cache.clear();
+                self.browser.armed = None;
+                self.browser.dragging = None;
+                self.drop_queue = None;
+                self.status = Status::success(format!(
+                    "Removed {} from your stencil library",
+                    removed.name
+                ));
+            }
+            Ok(false) => {
+                self.status =
+                    Status::info("This library is not stored in your user library folder");
+            }
+            Err(err) => {
+                self.status = Status::error("Could not remove stencil library");
+                self.error_dialog = Some(format!(
+                    "Could not remove {} from your stencil library:\n\n{err}",
+                    path.display()
+                ));
             }
         }
     }
@@ -1497,6 +1587,7 @@ impl RackCraftApp {
         }
 
         if self.show_help {
+            let library_dir = self.library_dir.clone();
             let mut open = true;
             egui::Window::new("RackCraft help")
                 .open(&mut open)
@@ -1544,11 +1635,18 @@ impl RackCraftApp {
                     theme::section_label(ui, "Stencils");
                     ui.label(
                         RichText::new(
-                            "RackCraft reads Visio 2013+ .vssx stencils, including vector geometry, connection points, shape data and embedded previews. Legacy .vss files use bundled vss2xhtml in the AppImage, LibreOffice if installed, or a native metadata fallback.",
+                            "RackCraft reads Visio 2013+ .vssx stencils, including vector geometry, connection points, shape data and embedded previews. Bundled libraries cover racks, structured cabling and basic network diagrams. Imported .vssx/.vss/ZIP libraries are copied to your user stencil folder and reloaded automatically on the next launch; use \"Remove imported library\" to delete a saved copy. Legacy .vss files use bundled vss2xhtml in the AppImage, LibreOffice if installed, or a native metadata fallback.",
                         )
                         .size(10.5)
                         .color(theme::MUTED),
                     );
+                    if let Some(dir) = &library_dir {
+                        ui.label(
+                            RichText::new(format!("User stencil folder: {}", dir.display()))
+                                .size(9.5)
+                                .color(theme::FAINT),
+                        );
+                    }
                     ui.add_space(6.0);
                     ui.label(
                         RichText::new("MIT OR Apache-2.0 · RackCraft contributors")
@@ -1677,11 +1775,13 @@ impl eframe::App for RackCraftApp {
                     &mut self.browser,
                     self.canvas_rect,
                     self.history.is_dirty(),
+                    self.library_dir.as_deref(),
                 )
             });
         match left.inner {
             browser::BrowserAction::None => {}
             browser::BrowserAction::Import => self.import_stencil(),
+            browser::BrowserAction::RemoveLibrary(index) => self.remove_library(index),
             browser::BrowserAction::Dropped { key, screen } => {
                 self.drop_queue = Some((key, screen));
             }
@@ -1801,6 +1901,19 @@ fn with_extension(path: PathBuf, extension: &str) -> PathBuf {
     }
 }
 
+fn merge_saved_libraries(
+    libraries: &mut Vec<StencilLibrary>,
+    library_dir: &Path,
+) -> (usize, Vec<String>) {
+    let saved = rackcraft_io::load_user_stencils(library_dir);
+    let count = saved.libraries.len();
+    for mut library in saved.libraries {
+        library.name = rackcraft_io::unique_library_name(libraries, &library.name);
+        libraries.push(library);
+    }
+    (count, saved.errors)
+}
+
 fn sanitize_file_stem(name: &str) -> String {
     let mut stem: String = name
         .chars()
@@ -1835,6 +1948,26 @@ mod tests {
         );
         assert_eq!(sanitize_file_stem("///"), "rackcraft");
         assert_eq!(sanitize_file_stem("A  B"), "a-b");
+    }
+
+    #[test]
+    fn saved_libraries_merge_with_unique_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("Network Topology.vssx");
+        std::fs::write(&source, rackcraft_io::BUNDLED_STENCILS[2].1).unwrap();
+        let mut libraries = rackcraft_io::load_bundled_stencils().libraries;
+        let before = libraries.len();
+        let (count, errors) = merge_saved_libraries(&mut libraries, dir.path());
+        assert_eq!(count, 1);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(libraries.len(), before + 1);
+        let loaded = libraries.last().unwrap();
+        assert_eq!(loaded.masters.len(), 6);
+        assert!(
+            loaded.name.starts_with("Network Topology") && loaded.name.ends_with("(2)"),
+            "unexpected name {}",
+            loaded.name
+        );
     }
 
     #[test]

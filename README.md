@@ -31,9 +31,15 @@ Storytold or the ArtCraft team.
 - **Native, vector canvas** — infinite zoom to port level, pan, drag to place,
   select, duplicate and delete. Everything is drawn from embedded normalized
   paths, never from raster screenshots.
-- **Stencil browser** — import `.vssx` libraries, vendor `.zip` archives or
+- **Stencil browser** — bundled rack, structured-cabling and generic network
+  packs (including L2/L3 switches, routers, firewalls, VPN, cloud, servers,
+  storage and clients); import `.vssx` libraries, vendor `.zip` archives or
   legacy `.vss` files; search by name and browse categories with thumbnail
   previews.
+- **Persistent user library** — imported libraries are copied to the user
+  stencil folder (`RackCraft/stencils`, override with `RACKCRAFT_LIBRARY_DIR`)
+  and reloaded automatically on the next launch. An imported library can be
+  removed from the browser when no longer needed.
 - **Magnetic snapping** — equipment aligns to rack `U` slots and stencil
   connection points; a bright green marker confirms the glue.
 - **Connectors / cables** — a dedicated connector tool (`C`) glues cables to
@@ -125,12 +131,17 @@ unavailable, run it with `APPIMAGE_EXTRACT_AND_RUN=1` or install `fuse2`.
 | `samples/rackcraft-datacenter.vssx` | 25U wall rack, 24-port CAT6 patch panel, 24-port switch, 1U cable manager |
 | `samples/rackcraft-modular.vssx` | 24-aperture modular panel, keystone RJ45 jack |
 | `samples/network-topology.vssx` | Cloud/FAI, Firewall, Router, Core Switch, Server, Workstation |
-| `samples/README.md` | fixture provenance and regeneration instructions |
+| `samples/network-2d-flat.vssx` | 14 generic network symbols (L2/L3 switch, router, firewall, NAT, load balancer, VPN, cloud, servers, fabric) |
+| `samples/network-icons-misanthrop.vssx` | 126 generic network/IT symbols (Internet, VPN, access point, firewall, servers, clusters, SAN, clients, printer, UPS) |
+| `samples/README.md` | fixture provenance, third-party licence and regeneration instructions |
 
-The samples are hand-authored fixtures with the same XML structure as vendor
-Visio stencils (masters, geometry, connections, shape data). They are free to
-use under the project's licences and keep the application fully functional
-offline and the test suite deterministic.
+The three RackCraft samples are hand-authored fixtures with the same XML
+structure as vendor Visio stencils (masters, geometry, connections, shape
+data). They are free to use under the project's licences and keep the
+application fully functional offline and the test suite deterministic. The two
+additional network packs are unmodified public-domain files from
+`bhdicaire/visioStencils`; see [`samples/README.md`](samples/README.md) and
+[`packaging/THIRD_PARTY.md`](packaging/THIRD_PARTY.md).
 
 ## Architecture
 
@@ -172,8 +183,10 @@ cargo run -p rackcraft -- --open downloads/rack.json
 - Groups, rotated/flipped shapes, lines, cubic/quadratic Béziers, ellipses,
   arcs and NURBS endpoints are flattened into normalized drawable paths.
 - `Connection` rows become snap anchors; `Property`/`ShapeData` rows become
-  editable shape data. Master icons are decoded from the embedded ICO payload
-  for the stencil browser.
+  editable shape data. Masters without glue points get four default edge
+  anchors (top/right/bottom/left) so imported network icons can be cabled.
+  Master icons are decoded from the embedded ICO payload for the stencil
+  browser.
 - Vendor faceplate art stored in `ForeignData` EMF/WMF metafiles is converted
   to vector paths lazily when an item is placed. This is what makes Cisco
   Catalyst 9000 and similar stencils render as real switches.

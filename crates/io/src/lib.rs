@@ -13,6 +13,7 @@ pub mod foreign;
 pub mod legacy;
 pub mod legacy_native;
 pub mod legacy_svg;
+pub mod library_store;
 pub mod model;
 pub mod pdf;
 pub mod vssx;
@@ -23,6 +24,10 @@ use std::path::{Path, PathBuf};
 pub use bom_export::{BOM_HEADERS, bom_csv_bytes, bom_xlsx_bytes, export_bom_csv, export_bom_xlsx};
 pub use error::{IoError, Result};
 pub use legacy::{describe_legacy, find_executable, soffice_available, vss2xhtml_available};
+pub use library_store::{
+    PersistedStencil, UserStencils, is_supported_stencil, load_user_stencils, persist_stencil,
+    remove_persisted_stencil, unique_library_name, user_library_dir,
+};
 pub use model::{
     IconImage, Master, StencilFormat, StencilLibrary, detect_format, infer_category, infer_tags,
 };
@@ -42,6 +47,14 @@ pub const BUNDLED_STENCILS: &[(&str, &[u8])] = &[
     (
         "Network Topology",
         include_bytes!("../../../samples/network-topology.vssx"),
+    ),
+    (
+        "Network 2D Flat",
+        include_bytes!("../../../samples/network-2d-flat.vssx"),
+    ),
+    (
+        "Misanthrop Network Shapes",
+        include_bytes!("../../../samples/network-icons-misanthrop.vssx"),
     ),
 ];
 
@@ -248,13 +261,42 @@ mod tests {
             "bundled stencil errors: {:?}",
             bundled.errors
         );
-        assert_eq!(bundled.libraries.len(), 3);
+        assert_eq!(bundled.libraries.len(), 5);
         let total: usize = bundled
             .libraries
             .iter()
             .map(|library| library.masters.len())
             .sum();
-        assert_eq!(total, 12);
+        assert_eq!(total, 152);
+    }
+
+    #[test]
+    fn bundled_network_packs_parse_with_connection_anchors() {
+        let bundled = load_bundled_stencils();
+        let flat = &bundled.libraries[3];
+        assert_eq!(flat.name, "Network 2D Flat");
+        assert_eq!(flat.masters.len(), 14);
+        for name in ["L2 Switch", "L3 Switch", "Router", "Firewall", "Cloud"] {
+            let master = flat
+                .masters
+                .iter()
+                .find(|master| master.name == name)
+                .unwrap_or_else(|| panic!("missing {name}"));
+            assert_eq!(master.connection_points.len(), 4, "{name}");
+            assert!(master.icon.is_some(), "{name}");
+            assert!(!master.graphics.is_empty(), "{name}");
+        }
+
+        let misanthrop = &bundled.libraries[4];
+        assert_eq!(misanthrop.name, "Misanthrop Network Shapes");
+        assert_eq!(misanthrop.masters.len(), 126);
+        let internet = misanthrop
+            .masters
+            .iter()
+            .find(|master| master.name == "Internet")
+            .unwrap();
+        assert_eq!(internet.connection_points.len(), 4);
+        assert!(internet.icon.is_some());
     }
 
     #[test]

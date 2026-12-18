@@ -1,6 +1,7 @@
 //! Left-hand stencil browser: libraries, categories, search and drag payloads.
 
 use std::collections::HashMap;
+use std::path::Path;
 
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, StrokeKind,
@@ -27,6 +28,8 @@ pub enum BrowserAction {
     None,
     /// The user asked to import a `.vssx` / `.vss`.
     Import,
+    /// The user asked to remove a persisted library at this index.
+    RemoveLibrary(usize),
     /// A stencil was dropped on the canvas at a screen position.
     Dropped {
         /// Stencil payload.
@@ -64,6 +67,7 @@ pub fn show(
     state: &mut BrowserState,
     canvas_rect: Option<Rect>,
     dirty: bool,
+    library_dir: Option<&Path>,
 ) -> BrowserAction {
     let mut action = BrowserAction::None;
 
@@ -80,7 +84,9 @@ pub fn show(
                     .fill(theme::RAISED)
                     .corner_radius(CornerRadius::same(5)),
                 )
-                .on_hover_text("Import a Visio stencil (.vssx/.vss) or a vendor ZIP archive");
+                .on_hover_text(
+                    "Import a Visio stencil (.vssx/.vss) or a vendor ZIP archive; saved for future launches",
+                );
             if import.clicked() {
                 action = BrowserAction::Import;
             }
@@ -108,7 +114,7 @@ pub fn show(
                 );
                 ui.label(
                     egui::RichText::new(
-                        "Import a .vssx file, or restart with --sample to load the bundled RackCraft libraries.",
+                        "Import a .vssx/.vss file or a vendor ZIP archive. Imported stencils are saved automatically for future sessions.",
                     )
                     .size(11.0)
                     .color(theme::MUTED),
@@ -148,6 +154,12 @@ pub fn show(
                 }
             } else {
                 for (library_index, library) in libraries.iter().enumerate() {
+                    let removable = library_dir.is_some_and(|dir| {
+                        library
+                            .source
+                            .as_deref()
+                            .is_some_and(|source| Path::new(source).parent() == Some(dir))
+                    });
                     ui.add_space(3.0);
                     egui::CollapsingHeader::new(
                         egui::RichText::new(&library.name)
@@ -156,7 +168,7 @@ pub fn show(
                             .color(theme::TEXT),
                     )
                     .id_salt(("library", library_index))
-                    .default_open(true)
+                    .default_open(library.masters.len() <= 50)
                     .show(ui, |ui| {
                         for (category, masters) in library.by_category() {
                             egui::CollapsingHeader::new(
@@ -176,18 +188,42 @@ pub fn show(
                                 }
                             });
                         }
+                        if removable {
+                            ui.add_space(3.0);
+                            let remove = ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("Remove imported library")
+                                            .size(10.0)
+                                            .color(theme::MUTED),
+                                    )
+                                    .fill(theme::PANEL)
+                                    .corner_radius(CornerRadius::same(4)),
+                                )
+                                .on_hover_text(
+                                    "Delete the saved copy from your user stencil folder",
+                                );
+                            if remove.clicked() {
+                                action = BrowserAction::RemoveLibrary(library_index);
+                            }
+                        }
                     });
                 }
             }
             ui.add_space(8.0);
             ui.label(
                 egui::RichText::new(if dirty {
-                    "Drag a stencil onto the rack. Changes are unsaved."
+                    "Drag a stencil onto the canvas. Changes are unsaved."
                 } else {
-                    "Drag a stencil onto the rack."
+                    "Drag a stencil onto the canvas."
                 })
                 .size(10.0)
                 .color(theme::FAINT),
+            );
+            ui.label(
+                egui::RichText::new("Imported stencils are saved for the next launch.")
+                    .size(9.5)
+                    .color(theme::FAINT),
             );
         });
 

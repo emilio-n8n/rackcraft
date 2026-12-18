@@ -13,3 +13,6 @@ rackcraft-engine.workspace = true
 rackcraft-io.workspace = true
 eframe.workspace = true
 rfd.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -315,6 +315,12 @@ fn parse_master(
         keywords.push_str(&field.value.to_lowercase());
     }
 
+    let connection_points = if content.connections.is_empty() {
+        default_connection_points()
+    } else {
+        content.connections
+    };
+
     Ok(Master {
         id,
         name,
@@ -322,7 +328,7 @@ fn parse_master(
         width_mm,
         height_mm,
         graphics: content.graphics,
-        connection_points: content.connections,
+        connection_points,
         shape_data: content.shape_data,
         tags,
         mount,
@@ -330,6 +336,20 @@ fn parse_master(
         icon,
         foreign_vector_entries: Vec::new(),
     })
+}
+
+/// Four edge anchors used when a stencil master defines no glue points.
+///
+/// Many real-world network icon packs have no Visio `Connection` rows. Giving
+/// them top/right/bottom/left anchors lets RackCraft's connector tool glue
+/// cables to imported symbols without editing the original `.vssx`.
+fn default_connection_points() -> Vec<ConnectionPoint> {
+    vec![
+        ConnectionPoint::new("top", 0.5, 0.0).named("Top"),
+        ConnectionPoint::new("right", 1.0, 0.5).named("Right"),
+        ConnectionPoint::new("bottom", 0.5, 1.0).named("Bottom"),
+        ConnectionPoint::new("left", 0.0, 0.5).named("Left"),
+    ]
 }
 
 fn apply_custom_insets(
@@ -1150,7 +1170,7 @@ mod tests {
   </Shapes>
 </MasterContents>"##;
 
-    fn make_zip() -> Vec<u8> {
+    fn make_zip_with_contents(contents: &str) -> Vec<u8> {
         let mut buffer = Cursor::new(Vec::new());
         {
             let mut zip = zip::ZipWriter::new(&mut buffer);
@@ -1164,7 +1184,7 @@ mod tests {
             zip.write_all(RELS.as_bytes()).unwrap();
             zip.start_file("visio/masters/master1.xml", options)
                 .unwrap();
-            zip.write_all(MASTER_CONTENTS.as_bytes()).unwrap();
+            zip.write_all(contents.as_bytes()).unwrap();
             zip.start_file("visio/masters/_rels/master1.xml.rels", options)
                 .unwrap();
             zip.write_all(
@@ -1179,6 +1199,41 @@ mod tests {
             zip.finish().unwrap();
         }
         buffer.into_inner()
+    }
+
+    fn make_zip() -> Vec<u8> {
+        make_zip_with_contents(MASTER_CONTENTS)
+    }
+
+    #[test]
+    fn masters_without_glue_points_get_edge_anchors() {
+        let contents = r##"<?xml version="1.0" encoding="UTF-8"?>
+<MasterContents xmlns="http://schemas.microsoft.com/office/visio/2012/main">
+  <Shapes>
+    <Shape ID="1" Type="Shape">
+      <Cell N="PinX" V="0.5"/><Cell N="PinY" V="0.5"/>
+      <Cell N="Width" V="1"/><Cell N="Height" V="1"/>
+      <Cell N="LocPinX" V="0.5"/><Cell N="LocPinY" V="0.5"/>
+      <Section N="Geometry" IX="0">
+        <Cell N="NoFill" V="0"/><Cell N="NoLine" V="0"/>
+        <Row T="MoveTo" IX="1"><Cell N="X" V="0"/><Cell N="Y" V="0"/></Row>
+        <Row T="LineTo" IX="2"><Cell N="X" V="1"/><Cell N="Y" V="0"/></Row>
+        <Row T="LineTo" IX="3"><Cell N="X" V="1"/><Cell N="Y" V="1"/></Row>
+        <Row T="LineTo" IX="4"><Cell N="X" V="0"/><Cell N="Y" V="1"/></Row>
+        <Row T="LineTo" IX="5"><Cell N="X" V="0"/><Cell N="Y" V="0"/></Row>
+      </Section>
+    </Shape>
+  </Shapes>
+</MasterContents>"##;
+        let library = load_vssx_bytes(&make_zip_with_contents(contents), "Test", None).unwrap();
+        let master = &library.masters[0];
+        assert_eq!(master.connection_points.len(), 4);
+        let names: Vec<&str> = master
+            .connection_points
+            .iter()
+            .filter_map(|point| point.name.as_deref())
+            .collect();
+        assert_eq!(names, vec!["Top", "Right", "Bottom", "Left"]);
     }
 
     #[test]
