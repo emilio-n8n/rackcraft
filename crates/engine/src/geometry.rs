@@ -148,6 +148,150 @@ impl Rect {
     }
 }
 
+/// A resize grip on an item's selection box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ResizeHandle {
+    /// Top-left corner (moves the left and top edges).
+    TopLeft,
+    /// Middle of the top edge.
+    Top,
+    /// Top-right corner.
+    TopRight,
+    /// Middle of the right edge.
+    Right,
+    /// Bottom-right corner.
+    BottomRight,
+    /// Middle of the bottom edge.
+    Bottom,
+    /// Bottom-left corner.
+    BottomLeft,
+    /// Middle of the left edge.
+    Left,
+}
+
+impl ResizeHandle {
+    /// All handles in clockwise order, starting at the top-left corner.
+    pub const ALL: [Self; 8] = [
+        Self::TopLeft,
+        Self::Top,
+        Self::TopRight,
+        Self::Right,
+        Self::BottomRight,
+        Self::Bottom,
+        Self::BottomLeft,
+        Self::Left,
+    ];
+
+    /// Whether this handle moves the left edge.
+    #[must_use]
+    pub const fn moves_left(self) -> bool {
+        matches!(self, Self::TopLeft | Self::Left | Self::BottomLeft)
+    }
+
+    /// Whether this handle moves the right edge.
+    #[must_use]
+    pub const fn moves_right(self) -> bool {
+        matches!(self, Self::TopRight | Self::Right | Self::BottomRight)
+    }
+
+    /// Whether this handle moves the top edge.
+    #[must_use]
+    pub const fn moves_top(self) -> bool {
+        matches!(self, Self::TopLeft | Self::Top | Self::TopRight)
+    }
+
+    /// Whether this handle moves the bottom edge.
+    #[must_use]
+    pub const fn moves_bottom(self) -> bool {
+        matches!(self, Self::BottomLeft | Self::Bottom | Self::BottomRight)
+    }
+
+    /// Whether this handle is a corner (adjusts both axes).
+    #[must_use]
+    pub const fn is_corner(self) -> bool {
+        (self.moves_left() || self.moves_right()) && (self.moves_top() || self.moves_bottom())
+    }
+
+    /// Normalized anchor opposite the dragged handle (the point that stays put).
+    #[must_use]
+    pub const fn anchor_fraction(self) -> (f64, f64) {
+        (
+            if self.moves_left() { 1.0 } else { 0.0 },
+            if self.moves_top() { 1.0 } else { 0.0 },
+        )
+    }
+
+    /// Apply a pointer drag to `start` and return the resized rectangle.
+    ///
+    /// The opposite edge/corner stays fixed, dimensions never fall below
+    /// `min_size`, and `keep_aspect` locks corner drags to the original aspect
+    /// ratio.
+    #[must_use]
+    pub fn resize_rect(
+        self,
+        start: Rect,
+        pointer: Point,
+        min_size: f64,
+        keep_aspect: bool,
+    ) -> Rect {
+        let min = if min_size.is_finite() {
+            min_size.max(0.0)
+        } else {
+            0.0
+        };
+        let start = Rect::new(
+            start.x,
+            start.y,
+            start.width.max(min),
+            start.height.max(min),
+        );
+        let mut left = start.left();
+        let mut right = start.right();
+        let mut top = start.top();
+        let mut bottom = start.bottom();
+
+        if self.moves_left() {
+            left = pointer.x.min(right - min);
+        }
+        if self.moves_right() {
+            right = pointer.x.max(left + min);
+        }
+        if self.moves_top() {
+            top = pointer.y.min(bottom - min);
+        }
+        if self.moves_bottom() {
+            bottom = pointer.y.max(top + min);
+        }
+
+        if keep_aspect && self.is_corner() && start.width > 0.0 && start.height > 0.0 {
+            let aspect = start.width / start.height;
+            let mut width = right - left;
+            let mut height = bottom - top;
+            let width_scale = width / start.width;
+            let height_scale = height / start.height;
+            if width_scale >= height_scale {
+                height = width / aspect;
+            } else {
+                width = height * aspect;
+            }
+            width = width.max(min);
+            height = height.max(min);
+            if self.moves_left() {
+                left = right - width;
+            } else {
+                right = left + width;
+            }
+            if self.moves_top() {
+                top = bottom - height;
+            } else {
+                bottom = top + height;
+            }
+        }
+
+        Rect::new(left, top, (right - left).max(min), (bottom - top).max(min))
+    }
+}
+
 impl From<Rect> for Size {
     fn from(rect: Rect) -> Self {
         Self::new(rect.width, rect.height)
@@ -244,5 +388,42 @@ mod tests {
             r.clamp_position(Size::new(10.0, 10.0), Point::new(-5.0, 500.0)),
             Point::new(0.0, 90.0)
         );
+    }
+
+    #[test]
+    fn resize_corner_keeps_opposite_anchor() {
+        let start = Rect::new(10.0, 20.0, 100.0, 50.0);
+        let resized =
+            ResizeHandle::BottomRight.resize_rect(start, Point::new(160.0, 100.0), 2.0, false);
+        assert_eq!(resized, Rect::new(10.0, 20.0, 150.0, 80.0));
+
+        let from_left =
+            ResizeHandle::TopLeft.resize_rect(start, Point::new(-10.0, 0.0), 2.0, false);
+        assert_eq!(from_left, Rect::new(-10.0, 0.0, 120.0, 70.0));
+    }
+
+    #[test]
+    fn resize_edges_only_change_one_dimension() {
+        let start = Rect::new(10.0, 20.0, 100.0, 50.0);
+        let right = ResizeHandle::Right.resize_rect(start, Point::new(180.0, 90.0), 2.0, false);
+        assert_eq!(right, Rect::new(10.0, 20.0, 170.0, 50.0));
+        let top = ResizeHandle::Top.resize_rect(start, Point::new(0.0, 5.0), 2.0, false);
+        assert_eq!(top, Rect::new(10.0, 5.0, 100.0, 65.0));
+    }
+
+    #[test]
+    fn resize_respects_minimum_and_aspect() {
+        let start = Rect::new(0.0, 0.0, 100.0, 50.0);
+        let tiny =
+            ResizeHandle::BottomRight.resize_rect(start, Point::new(-50.0, -20.0), 4.0, false);
+        assert_eq!(tiny.width, 4.0);
+        assert_eq!(tiny.height, 4.0);
+
+        let locked =
+            ResizeHandle::BottomRight.resize_rect(start, Point::new(200.0, 50.0), 2.0, true);
+        assert!((locked.width - 200.0).abs() < 1e-9);
+        assert!((locked.height - 100.0).abs() < 1e-9);
+        assert_eq!(locked.x, 0.0);
+        assert_eq!(locked.y, 0.0);
     }
 }
