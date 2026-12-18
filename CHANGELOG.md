@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.3.0 — 2026-12-18
+
+- **Direct manipulation:** drag any of the eight selection handles to resize an
+  item (hold Shift to keep the aspect ratio), or edit X/Y/width/height in the
+  inspector. Connection points stay normalized and attached cables follow the
+  resized item; every move and resize is one undoable snapshot.
+- **Faster editing:** arrow keys nudge the selection by 1 mm (Shift: 10 mm),
+  `Ctrl+C` / `Ctrl+V` copy and paste equipment, and the inspector can lock,
+  unlock, bring-to-front and send-to-back items. Locked items stay selectable
+  for inspection and unlock but cannot be moved, resized, reordered or deleted.
+- **Workspace controls:** grid, magnetic snapping and item-label toggles in the
+  status bar; zoom in/out, 100% reset and Fit; Fit now includes free connector
+  anchors as well as item bounds.
+- **Document safety:** project saves are atomic (temporary file, flush, rename),
+  the last ten projects are remembered in a Recent menu, and unsaved work is
+  autosaved to a crash-recovery journal in the per-user data directory
+  (`RACKCRAFT_DATA_DIR` overrides it). The next launch offers to restore or
+  discard a recovery copy, and closing the window with unsaved changes asks to
+  save, discard or cancel.
+- **UX polish:** clearer selection handles, locked-item warning feedback, move
+  and resize cursors, editable display name, geometry controls and updated help
+  and empty-state tips. Document schema remains version 2; existing 0.2.x
+  projects open unchanged.
+- **Architecture:** new `rackcraft-engine` editing primitives and tests
+  (`ResizeHandle`, bounds/lock/z-order helpers, workspace bounds, history
+  revision) and a filesystem/JSON `rackcraft-io` project store for atomic
+  saves, recent files and recovery.
+
 ## 0.2.4 — 2026-12-15
 
 - **Bundled network stencils:** added two public-domain generic network packs
