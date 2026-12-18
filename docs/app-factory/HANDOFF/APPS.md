@@ -139,7 +139,7 @@ Aucune n’est un clone complet d’un logiciel commercial.
 
 ## RackCraft — hors périmètre
 
-- Dépôt : `emilio-n8n/rackcraft`, `263831e`, release `v0.2.3`.
+- Dépôt : `emilio-n8n/rackcraft`, `740cfc7`, release `v0.2.4`.
 - Application de référence : cas d’usage trop spécifique (baies, Visio, EMF,
   BOM), projet d’un ami, non destiné à ArtCraft.
 - Ne pas ajouter `craft-app.json`, ne pas tagger, ne pas migrer vers CraftKit
@@ -150,3 +150,10 @@ Aucune n’est un clone complet d’un logiciel commercial.
 - Release `v0.2.2` avec AppImage (`rackcraft-x86_64.AppImage`).
 - Release `v0.2.3` : workspace infini, grille sur tout le panneau, Fit sur le
   contenu, placement/déplacement hors page et coordonnées négatives.
+- Release `v0.2.4` : packs réseau intégrés (Network 2D Flat, Misanthrop Network
+  Shapes), bibliothèque utilisateur persistante (`RackCraft/stencils` ou
+  `RACKCRAFT_LIBRARY_DIR`), suppression des bibliothèques importées, ancres de
+  connexion par défaut (haut/droite/bas/gauche).
+- Branche `feat/steup-2026-12` (worktree `/home/emilio_developpeur/rackcraft-steup`) :
+  sous-agent DeepSeek `opencode-go/deepseek-v4.1-flash` charge d'une montée en
+  gamme cible `v0.3.0`.

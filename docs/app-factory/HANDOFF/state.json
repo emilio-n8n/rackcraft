@@ -2,14 +2,18 @@
   "generated": "2026-11-22",
   "rackcraft": {
     "repo": "emilio-n8n/rackcraft",
-    "commit": "263831e",
+    "commit": "740cfc7",
     "status": "outside ArtCraft portfolio",
-    "note": "Projet d'un ami, ne pas publier dans ArtCraft; correctifs ciblés uniquement à la demande du propriétaire. Dernier: canevas auto-extensible pour stencils 42U (24/11/2026).",
-    "tag": "v0.2.3",
+    "note": "Projet d'un ami, ne pas publier dans ArtCraft; correctifs ciblés demandés par le propriétaire. v0.2.4: packs réseau + bibliothèque persistante + ancres par défaut. Sous-agent DeepSeek sur feat/steup-2026-12 pour v0.3.0.",
+    "tag": "v0.2.4",
     "release": "published",
     "appimage": "rackcraft-x86_64.AppImage",
     "workspace": "infinite grid; no page bounds; fit to content",
-    "appimage_sha256": "393c3253d0fa7b08070d7dbad8d92beeae0f3a59587cc3aa81678e341fef6478"
+    "appimage_sha256": "d8f99205f3068f784ed8c6bdead92eda2aaaeb4778910a8170cdca98a18a42ed",
+    "release_url": "https://github.com/emilio-n8n/rackcraft/releases/tag/v0.2.4",
+    "stencils": "5 bundled packs (152 masters) + persistent user library",
+    "steup_branch": "feat/steup-2026-12",
+    "steup_target": "v0.3.0"
   },
   "craftkit": {
     "repo": "emilio-n8n/craftkit",
